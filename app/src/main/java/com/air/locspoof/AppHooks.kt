@@ -1,7 +1,5 @@
 package com.air.locspoof
 
-import android.content.ContentResolver
-import android.location.Location
 import android.provider.Settings
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -47,6 +45,10 @@ object AppHooks {
         blockWifiScan(cl)
         neutralizeWifiInfo(cl)
         blockCellInfo(cl)
+        // 注意：这三条现在**总是**挂 hook，放行与否在调用时按包名/开关判断。
+        // 这样 compat 才能运行时切换；早期版本在 install 阶段就 return，
+        // 而那时 currentApplication() 为 null，等于开关永远无效。
+        log("policy: wifi/cell blocked unless ${Prefs.K_COMPAT_PKGS} contains ${lpparam.packageName}")
     }
 
     // ---- 目标坐标（来自 Settings.Secure） ----
@@ -164,6 +166,9 @@ object AppHooks {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!spoofOn()) return
                     if (geo() == null) return
+                    // network fix 带 12 颗星是自相矛盾（网络定位根本不产生星历），
+                    // 而且它原本的 extras 里可能有 WiFi 相关信息，覆盖掉反而露馅。
+                    if (providerOf(param.thisObject) == "network") return
                     param.result = android.os.Bundle().apply {
                         putInt("satellites", SAT_COUNT)
                         putInt("maxCn0", 42)
@@ -173,53 +178,84 @@ object AppHooks {
             })
         }
 
-        // 一次性查询也得给值：很多 SDK 启动时先 getLastKnownLocation 拿个底
+        // 一次性查询也得给值：很多 SDK 启动时先 getLastKnownLocation 拿个底。
+        //
+        // **重载必须全覆盖**：`getLastKnownLocation(String)` 之外还有 API 30 才有的
+        // 无参 `getLastKnownLocation()`（返回所有 provider 里最新的那个）。原来只按
+        // `parameterTypes.size == 1` 过滤，无参版本完全裸奔 —— 新 SDK 恰恰爱用它，
+        // 表现就是「hook 全绿、坐标不动」。
         val lm = runCatching { XposedHelpers.findClass("android.location.LocationManager", cl) }
             .getOrNull()
+        var lk = 0
         lm?.declaredMethods
-            ?.filter { it.name == "getLastKnownLocation" && it.parameterTypes.size == 1 }
+            ?.filter { it.name == "getLastKnownLocation" }
             ?.forEach { m ->
                 safeHook(m, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (!spoofOn()) return
                         val g = geo() ?: return
-                        param.result = buildLocation(g)
+                        // 按调用方要的 provider 构造：请求 network 却回一个 5m 精度的
+                        // fix，会被高德这类 SDK 判成脏数据直接扔掉（README 1 节）。
+                        val provider = param.args.firstOrNull() as? String ?: "gps"
+                        param.result = buildLocation(g, provider)
                     }
                 })
+                lk++
             }
-
-        log("forged location getters")
+        log("forged location getters (lastKnown overloads=$lk)")
     }
+
+    /**
+     * 读 `Location` 对象自己记录的 provider。
+     *
+     * 不能用 `getProvider()`：那个方法可能已经被我们（或别的模块）hook 成 "gps"，
+     * 拿它判断等于自己骗自己。`mProvider` 是 Location 的私有字段，A1~A17 一直是这个名字。
+     */
+    private fun providerOf(loc: Any?): String? = runCatching {
+        XposedHelpers.getObjectField(loc, "mProvider") as? String
+    }.getOrNull()
 
     /**
      * 构造假 fix。
      *
-     * `provider` 必须跟 listener 注册时用的那个一致：微信会按 provider 过滤，
+     * `provider` **必须**跟调用方要的那个一致：微信会按 provider 过滤 listener，
      * 拿 passive listener 收到一条 provider=gps 的 fix 会直接丢掉 —— 表现就是
      * 「明明投递了，App 还是转圈」。
+     *
+     * 但光对齐 provider 名字不够，**精度也得跟着 provider 走**：
+     *   - gps  + 5m    → 正常
+     *   - network + 5m → 物理上不可能，高德/百度会判脏数据直接丢弃（README 第 1 节）
+     * 网络定位的现实精度是 30m~2km，所以这里按 30m 兜底。同理 network fix
+     * 不该带卫星数星历，extras 留空。
      *
      * 精度字段要补齐：只填经纬度的 Location 在结构化比对里很显眼，
      * 部分 SDK 会判成「数据不完整」降权。
      */
-    private fun buildLocation(g: Geo, provider: String = "gps"): android.location.Location =
-        android.location.Location(provider).apply {
+    private fun buildLocation(g: Geo, provider: String = "gps"): android.location.Location {
+        val isNetwork = provider == "network"
+        val acc = if (isNetwork) g.acc.coerceAtLeast(30f) else g.acc
+        return android.location.Location(provider).apply {
             latitude = g.lat
             longitude = g.lon
-            accuracy = g.acc
+            accuracy = acc
             altitude = g.alt.toDouble()
             speed = g.speed
             bearing = g.bearing
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
-            verticalAccuracyMeters = g.acc
-            speedAccuracyMetersPerSecond = 0.15f
-            bearingAccuracyDegrees = 1.5f
-            extras = android.os.Bundle().apply {
-                putInt("satellites", SAT_COUNT)
-                putInt("maxCn0", 42)
-                putInt("meanCn0", 34)
+            verticalAccuracyMeters = acc
+            speedAccuracyMetersPerSecond = if (isNetwork) 0.6f else 0.15f
+            bearingAccuracyDegrees = if (isNetwork) 12f else 1.5f
+            // network fix 不给卫星数：网络定位不产生星历，塞 12 颗星反而自相矛盾
+            if (!isNetwork) {
+                extras = android.os.Bundle().apply {
+                    putInt("satellites", SAT_COUNT)
+                    putInt("maxCn0", 42)
+                    putInt("meanCn0", 34)
+                }
             }
         }
+    }
 
     // ---- 主动投递：系统不产生 fix 时自己把坐标送过去 ----
 
@@ -262,7 +298,7 @@ object AppHooks {
                         return
                     }
 
-                    val loc = buildLocation(g)
+                    val loc = buildLocation(g, param.args.getOrNull(0) as? String ?: "gps")
                     val deliver = Runnable { acceptTo(consumer, loc) }
                     val ex = param.args.filterIsInstance<java.util.concurrent.Executor>()
                         .firstOrNull()
@@ -434,21 +470,28 @@ object AppHooks {
     @Volatile private var compatOn = false
 
     /**
-     * 兼容模式：**跳过** WiFi / 基站屏蔽。
+     * 兼容模式：**放行** WiFi / 基站的真实结果。
      *
-     * 默认关闭。开启后本模块不再拦 `getScanResults` / `getBSSID` / `getAllCellInfo`，
-     * 让依赖多源融合的定位 SDK 能正常算出结果。
+     * 默认关闭。判定顺序：
+     *   1. 当前进程包名命中 `locspoof_compat_pkgs` 名单 → 放行（按 App 精确控制）
+     *   2. 否则看全局 `locspoof_compat` → 1 放行 / 0 屏蔽
      *
      * 为什么需要这个：微信小程序定位走的是腾讯自研 LBS（WiFi 指纹 + 基站反查），
      * 不走 LocationManager。把它的输入全屏蔽掉，它既定不出位置也不会报错，
      * 表现就是「转圈 → 定位异常」。这种情况下继续屏蔽只会让情况更糟。
      *
      * 代价：这些 SDK 拿到真实 WiFi/基站后，可能绕开本模块的坐标伪造，
-     * 直接反查到真实位置。所以只在「坐标已经是假的、但 App 定不出位置」时才开。
+     * 直接反查到真实位置。所以默认只对确知走自研 LBS 的包放行，
+     * 其余走 LocationManager 的 App 保持屏蔽。
      *
-     * 切换（不需要重启，force-stop 目标 App 即可）：
-     *   `adb shell su -c 'settings put secure locspoof_compat 1'`
-     *   `adb shell su -c 'settings put secure locspoof_compat 0'`  关
+     * 切换（**立即生效**，不用重启也不用 force-stop）：
+     *   `settings put secure locspoof_compat_pkgs com.tencent.mm`
+     *   `settings put secure locspoof_compat 1`        # 全局放行（不推荐）
+     *
+     * ⚠️ 判定必须发生在 **hook 被调用的那一刻**，不能放在 install 阶段：
+     * install 跑在 Application 创建之前，那时 currentApplication() 恒为 null，
+     * 包名无从得知 —— 早期版本正是这么写的，结果 compat 永远是 false，
+     * 屏蔽 hook 照常挂上，用户把开关打开也没用（等于死代码）。
      */
     private fun compatMode(): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -457,7 +500,21 @@ object AppHooks {
         compatOn = runCatching {
             val app = android.app.AndroidAppHelper.currentApplication()
                 ?: return@runCatching false
-            Settings.Secure.getInt(app.contentResolver, Prefs.K_COMPAT, 0) != 0
+            val cr = app.contentResolver
+
+            // 1) 按包名放行
+            val pkg = app.packageName
+            val list = Settings.Secure.getString(cr, Prefs.K_COMPAT_PKGS)
+            if (!list.isNullOrBlank() && pkg.isNotEmpty()) {
+                val hit = list.split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .any { it == pkg || pkg.startsWith("$it:") }
+                if (hit) return@runCatching true
+            }
+
+            // 2) 全局开关
+            Settings.Secure.getInt(cr, Prefs.K_COMPAT, 0) != 0
         }.getOrDefault(false)
         return compatOn
     }
@@ -474,10 +531,6 @@ object AppHooks {
      * 否则「恢复真实定位」对靠 WiFi 指纹定位的 App 是半残的。
      */
     private fun blockWifiScan(cl: ClassLoader) {
-        if (compatMode()) {
-            log("compat mode: 放行 WiFi 扫描")
-            return
-        }
         val wm = runCatching { XposedHelpers.findClass("android.net.wifi.WifiManager", cl) }
             .getOrNull()
         if (wm == null) {
@@ -489,12 +542,14 @@ object AppHooks {
             safeHook(m, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (!spoofOn()) return
+                    // 兼容模式在**调用时**判断，不是在 install 时。见 compatMode() 注释。
+                    if (compatMode()) return
                     param.result = emptyList<Any>()
                 }
             })
             n++
         }
-        log("blocked wifi scan x$n")
+        log("hooked wifi scan x$n (blocked unless compat)")
     }
 
     /**
@@ -582,10 +637,6 @@ object AppHooks {
      * 那条 hook 未必挂得上，所以这里补一层进程内的。
      */
     private fun neutralizeWifiInfo(cl: ClassLoader) {
-        if (compatMode()) {
-            log("compat mode: 放行 WiFi 连接信息")
-            return
-        }
         val wi = runCatching { XposedHelpers.findClass("android.net.wifi.WifiInfo", cl) }
             .getOrNull()
         if (wi == null) {
@@ -602,6 +653,7 @@ object AppHooks {
                 safeHook(m, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (!spoofOn()) return
+                        if (compatMode()) return
                         param.result =
                             if (m.name == "getSSID") "\"AndroidWifi\""
                             else "02:00:00:00:00:00"
@@ -609,7 +661,7 @@ object AppHooks {
                 })
                 n++
             }
-        log("neutralized wifi info x$n")
+        log("hooked wifi info x$n (neutralized unless compat)")
     }
 
     /**
@@ -624,10 +676,6 @@ object AppHooks {
      * 回落到 GPS，一般够用；真要完全自然，得按目标点伪造 CellInfo。
      */
     private fun blockCellInfo(cl: ClassLoader) {
-        if (compatMode()) {
-            log("compat mode: 放行基站信息")
-            return
-        }
         val tm = runCatching { XposedHelpers.findClass("android.telephony.TelephonyManager", cl) }
             .getOrNull()
         if (tm == null) {
@@ -643,6 +691,7 @@ object AppHooks {
                 safeHook(m, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (!spoofOn()) return
+                        if (compatMode()) return
                         param.result = when {
                             m.returnType == java.util.List::class.java -> emptyList<Any>()
                             else -> null
@@ -651,7 +700,7 @@ object AppHooks {
                 })
                 n++
             }
-        log("blocked cell info x$n")
+        log("hooked cell info x$n (blocked unless compat)")
     }
 
     /**
@@ -674,10 +723,13 @@ object AppHooks {
                 }
             }) }
 
-        // Provider 名也一起抹：mock 位置有时把 provider 写成 "gps" 之外的奇怪值
+        // Provider 名也一起抹：mock 位置有时把 provider 写成 "gps" 之外的奇怪值。
+        // 这里用反射到的 `loc`（当前进程的 classloader）而不是 `Location::class.java`：
+        // 后者走的是模块自己的 classloader，在个别 ROM 上跟目标进程不是同一个 Class 实例，
+        // hookMethod 会静默失败（只留一条 hook fail 日志，很容易被忽略）。
         runCatching {
             XposedHelpers.findAndHookMethod(
-                Location::class.java, "getProvider", object : XC_MethodHook() {
+                loc, "getProvider", object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val p = param.result as? String ?: return
                         if (p != "gps" && p != "network" && p != "fused" && p != "passive") {

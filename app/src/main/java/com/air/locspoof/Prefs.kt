@@ -56,15 +56,30 @@ object Prefs {
     const val SECURE_KEY = "locspoof_on"
 
     /**
-     * 兼容模式开关（默认 0 = 关）。
+     * 兼容模式**全局**开关（默认 0 = 关）。
      *
      * 开着时目标 App 进程**不再屏蔽 WiFi / 基站**，让依赖多源融合的定位 SDK
      * （腾讯自研 LBS、微信小程序等）能自己算出结果。代价是这些 SDK 可能凭
      * 真实 WiFi 指纹反查到真实位置，绕开本模块的坐标伪造。
      *
-     * 用 `settings put secure locspoof_compat 1` 切换，force-stop 目标 App 生效。
+     * 用 `settings put secure locspoof_compat 1` 切换，**立即生效**（hook 已在，
+     * 运行时判断），不需要 force-stop。
      */
     const val K_COMPAT = "locspoof_compat"
+
+    /**
+     * 兼容模式**按包名**放行名单（逗号分隔，空 = 不用）。
+     *
+     * 存在的理由：全局开关是一刀切 —— 开了微信能用，代价是所有 App 都失去
+     * WiFi/基站 防线。而实际情况是「走自研 LBS 的那几个包要放行，其余一律屏蔽」，
+     * 所以给它一个按包名精确放行的通道：
+     *
+     *   `settings put secure locspoof_compat_pkgs com.tencent.mm,com.tencent.mobileqq`
+     *
+     * 匹配规则：进程包名完全相等，或进程名是 `<包名>:<子进程>`（微信小程序跑在
+     * `com.tencent.mm:appbrand0` 里，主包名还是 com.tencent.mm，两种写法都认）。
+     */
+    const val K_COMPAT_PKGS = "locspoof_compat_pkgs"
 
     // SharedPreferences 序列化后的形态：
     //   <boolean name="enabled" value="true" />

@@ -400,6 +400,51 @@ Settings.Secure 用 `su settings put secure ...` 写（root 下无权限问题�
 那是系统在给新注册的监听器补发「最后一次已知位置」，用的是关掉之前缓存的对象。
 等一下再验证就是真实值了，不是没生效。
 
+### 3.5 兼容模式：只给走自研 LBS 的 App 放行（2026-10-27）
+
+**症状**：微信小程序里点签到，转圈几秒后提示「定位异常」；`dumpsys location` 能看到
+监听器已注册，但一直不产生 fix。日志里 `rLU hit` / `gCL hit` 有，`delivered` 没有。
+
+**根因**：微信小程序定位走腾讯自研 LBS（WiFi 指纹 + 基站反查），**不走 LocationManager**。
+本模块把 `getScanResults` / `getAllCellInfo` 全屏蔽后，它既算不出位置也不会报错，
+只能一路超时。屏蔽在这里不是防线，是自伤。
+
+**解法**：按包名放行 WiFi/基站，其余 App 维持屏蔽。
+
+```bash
+# 只给微信放行（推荐）
+su -c 'settings put secure locspoof_compat_pkgs com.tencent.mm'
+# 多个包用逗号分隔
+su -c 'settings put secure locspoof_compat_pkgs com.tencent.mm,com.tencent.mobileqq'
+# 清空 → 恢复全屏蔽
+su -c 'settings put secure locspoof_compat_pkgs ""'
+
+# 全局放行（一刀切，不推荐；等价于旧版的 compat=1）
+su -c 'settings put secure locspoof_compat 1'
+```
+
+放行后本模块对那个包**不再拦** `getScanResults` / `getBSSID` / `getAllCellInfo`，
+坐标伪造照旧 —— 靠伪造的 12 颗星、42 Cn0 把 GPS 权重顶上去，压制它算出来的 WiFi 结果。
+
+⚠️ **取舍要认清**：放行 = 那个包能正常定位，但也可能用真实指纹反查到真实位置。
+只对「不放行就完全不可用」的包开，别图省事全局放行。
+
+**三个在 2026-10-27 一起修掉的洞**（都是「日志全绿但功能不通」那类）：
+
+| 洞 | 表现 | 修法 |
+|---|---|---|
+| compat 判断写在 `install()` 阶段 | 开关怎么设都没用，等于死代码 | 判断挪到 hook 被调用那一刻；`install` 时 `currentApplication()` 恒为 null，拿不到包名 |
+| `getLastKnownLocation` 只 hook 1 参重载 | 新 SDK 用 API 30 的无参版，完全裸奔 | 按方法名覆盖全部重载 |
+| 回给 network provider 的 fix 精度是 5m | 物理上不可能，高德/百度判脏数据丢弃 | 精度跟着 provider 走：network 一律 ≥30m、且不带卫星数 |
+
+验证：
+
+```bash
+# 这三条日志从 blocked 变成 hooked ... (blocked unless compat)
+grep -E "wifi scan|cell info|policy" /data/adb/lspd/log/modules_*.log | tail
+# 放行后小程序应能出图，且坐标仍是配置值
+```
+
 ---
 
 ## 4. 怎么确认 hook 真的生效
@@ -566,6 +611,8 @@ Android 的 Location 是 **WGS-84**，中国境内两者差几百米。App 内�
   所以只能从 App 侧下手。
   **但这只是「屏蔽」不是「伪造」**：如果目标把「一个 AP 都扫不到」本身当异常，仍可能被识别。
   更自然要伪造目标点附近的真实 BSSID（WiGLE / OpenCellID 有公开数据）。
+  **按包名放行**：走自研 LBS 的包（微信小程序等）屏蔽后会直接定不出位置、只能超时，
+  用 `locspoof_compat_pkgs` 单独放行，见 **3.5 节**。
 - **基站（CellInfo）伪造**：现已做 App 侧**屏蔽**（`TelephonyManager.getAllCellInfo` →
   空列表、`getCellLocation` → null），同样受开关控制。WiFi 指纹被挡后 SDK 的下一顺位就是
   基站反查，不挡的话照样能算出真实位置。仍是「屏蔽」不是「伪造」。
@@ -855,6 +902,7 @@ A13/A14 有已知的「开机卡 99%」问题，官方自己都建议退回「�
 | 手机或虚拟机自己重启 | 勾了「系统框架」 | 取消勾选，见 0.5 节 |
 | 界面报「/data/system 同步失败」但定位正常 | VMOS 的 su 写不了 /data/system | 已知且无害，只看坐标是否生效（12.3 节第 2 条） |
 | 界面显示已生效，目标 App 却拿到真实坐标 | 目标 App 不在作用域，或走 WiFi 指纹 | WiFi/基站屏蔽只在作用域内的进程生效，确认目标 App 已勾 |
+| **点签到/打卡转圈几秒后「定位异常」** | 该包走自研 LBS，WiFi/基站被本模块屏蔽后无源可用 | 按包名放行：`settings put secure locspoof_compat_pkgs <包名>`，见 3.5 节 |
 | 加固 App 闪退 | 壳检测到 hook / 虚拟化 | 与模块无关，换环境或放弃 |
 
 ---
