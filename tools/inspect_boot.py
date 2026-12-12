@@ -1,12 +1,20 @@
+"""Inspect Android boot.img header (v0-v4) to check ramdisk & boot flags.
+
+Usage:
+    python tools/inspect_boot.py <path-to-boot.img>
+"""
 import struct
 import sys
 
-p = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\air\Downloads\_extract_boot\boot.img"
-d = open(p, "rb").read(2048)
+if len(sys.argv) < 2:
+    sys.exit("Usage: python tools/inspect_boot.py <path-to-boot.img>")
+
+p = sys.argv[1]
+with open(p, "rb") as f:
+    d = f.read(2048)
 
 if d[:8] != b"ANDROID!":
-    print("not a boot image:", d[:16].hex())
-    sys.exit(1)
+    sys.exit(f"not a boot image: {d[:16].hex()}")
 
 hv = struct.unpack("<I", d[40:44])[0]
 print("header_version:", hv)
@@ -23,7 +31,7 @@ if hv >= 3:
     cmd = d[44:44 + 1536].split(b"\x00")[0].decode("utf-8", "ignore")
     print("cmdline       :", repr(cmd))
     for token in cmd.split():
-        if "verifiedbootstate" in token or "device_state" in token or "veritymode" in token or "bootconfig" in token:
+        if any(k in token for k in ("verifiedbootstate", "device_state", "veritymode", "bootconfig")):
             print("  [flag]", token)
 else:
     print("kernel_size   :", struct.unpack("<I", d[8:12])[0])

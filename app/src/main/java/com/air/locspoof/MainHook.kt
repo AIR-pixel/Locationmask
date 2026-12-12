@@ -6,29 +6,35 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 
 /**
- * 模块入口。xposed_init 里声明的类名。
+ * Xposed 模块入口（`assets/xposed_init`）。
  *
- * **作用域只勾目标 App，不要勾「系统框架」。**
- * 在 system_server 里挂 `Location.writeToParcel` 会把整机拖进重启循环：
- * A17 的 zygote 在 fork system_server 时要枚举 fd，碰到 FIFO 直接 JNI abort，
- * 而 init 对 zygote 死亡的反应是框架级 runtime restart（`sys.runtime.reboot.reason.last`
- * 里能看到 `ne#zygote64#...#unhandled`）。详见 README 第 0.5 / 9 节。
+ * **硬性安全护栏：代码层明确拒绝注入 `system_server` / `android` / `com.android.phone`。**
  *
- * 现在的主力是 AppHooks：在目标进程内改写 Location 的 getter，
- * 不碰系统框架，同样能覆盖走 LocationManager 的所有路径。
+ * 即使旧版升级残留了 LSPosed 数据库里的 `system` 作用域，或用户误勾了「系统框架」，
+ * 模块也会在这里直接跳过，不会再引发 Android 17 上 `GnssMetrics` 越界或
+ * zygote FD 校验导致的 runtime restart / fastboot 循环。
  */
 class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
+
+    companion object {
+        private val SYSTEM_SKIP_PKGS = setOf(
+            "android",
+            "system",
+            "com.android.phone",
+            "com.android.systemui",
+        )
+    }
 
     override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
         log("initZygote, path=${startupParam.modulePath}")
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        when (lpparam.packageName) {
-            "android", "com.android.phone" -> SystemHooks.install(lpparam)
-            // 其余包由 LSPosed 作用域控制，装了 hook 才生效
-            else -> AppHooks.install(lpparam)
+        if (lpparam.packageName in SYSTEM_SKIP_PKGS || lpparam.processName == "system_server") {
+            log("skip system process (${lpparam.packageName}/${lpparam.processName}) — App-only architecture")
+            return
         }
+        AppHooks.install(lpparam)
     }
 
     private fun log(s: String) = XposedBridge.log("[LocSpoof] $s")

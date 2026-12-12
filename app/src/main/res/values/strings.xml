@@ -1,34 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocSpoof</string>
-    <string name="hint_lat">纬度 (如 22.543096)</string>
-    <string name="hint_lon">经度 (如 114.057865)</string>
-    <string name="hint_acc">水平精度 米 (默认 5)</string>
-    <string name="hint_speed">速度 m/s (默认 0)</string>
-    <string name="label_enable">启用伪造</string>
-    <string name="btn_save">写入配置</string>
-    <string name="btn_status">自检</string>
     <string name="state_off">已停用</string>
-    <string name="state_on">生效中</string>
-    <string name="tip_map">点击地图选点，自动换算为 WGS-84（Android 定位标准坐标）</string>
-    <string name="label_gcj">输入是GCJ-02</string>
+    <string name="state_on">伪造生效中</string>
+    <string name="state_route">路线模拟中</string>
+    <string name="hint_lat">纬度 (WGS-84)</string>
+    <string name="hint_lon">经度 (WGS-84)</string>
+    <string name="hint_acc">精度 m</string>
+    <string name="hint_speed">速度 m/s</string>
+    <string name="hint_alt">海拔 m</string>
+    <string name="tab_location">单点定位</string>
+    <string name="tab_route">路线模拟</string>
+    <string name="tab_advanced">高级 / 诊断</string>
+    <string name="btn_save">应用位置</string>
+    <string name="btn_verify">验证定位</string>
+    <string name="btn_restore">恢复真实</string>
     <string name="btn_fav">收藏</string>
-    <string name="btn_paste">粘贴坐标</string>
-    <string name="btn_verify">验证定位（向系统要一次坐标）</string>
-    <string name="btn_restore">恢复真实定位（关闭伪造）</string>
-    <string name="label_city">快捷城市（离线可用，不依赖地图）</string>
-    <string name="tip">坐标写入后需点「自检」确认配置文件对 system_server 可读。\n作用域必须包含 android 与 com.android.phone，否则只改应用层、系统服务仍分发真实坐标。</string>
+    <string name="btn_paste">粘贴</string>
+    <string name="label_city">离线快捷城市</string>
+    <string name="label_favs">已收藏地点（短按切换 · 长按删除）</string>
+    <string name="mode_pin">地图点选</string>
+    <string name="mode_route">绘制路线</string>
 
     <string-array name="xposed_scope">
         <!--
-            只默认勾自己（界面上的「验证定位」按钮靠它在自身进程里自检）。
-
-            绝对不要再放 android / com.android.phone：
-            当前架构走「目标 App 进程内改 getter」，**不挂 system_server**
-            （见 README 0.5 节）。留在作用域里会在 A17 上稳定触发
-            zygote fd 校验 abort → system_server 重开 → runtime restart 循环，
-            表现为手机自己重启。
-            目标 App 由用户在 LSPosed/Vector 界面里手动添加。
+            只默认勾选本模块自身（供「验证定位」自检），绝对不预选「系统框架」。
+            当前为纯 App 进程内 Hook 架构，目标 App 请在 LSPosed / Vector 管理器中手动勾选。
         -->
         <item>com.air.locspoof</item>
     </string-array>

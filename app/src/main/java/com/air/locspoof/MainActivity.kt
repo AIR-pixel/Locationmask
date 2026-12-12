@@ -1,19 +1,28 @@
 package com.air.locspoof
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
-import android.widget.Button
-import android.widget.CheckBox
+import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
@@ -26,8 +35,10 @@ import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
-import java.io.File
+import org.osmdroid.views.overlay.Polyline
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -35,44 +46,83 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swEnable: SwitchCompat
     private lateinit var tvState: TextView
     private lateinit var tvCoordSummary: TextView
-    private lateinit var tvStatus: TextView
-    private lateinit var tvFix: TextView
+
+    // 浮层模式与标签
+    private lateinit var btnMapModePin: TextView
+    private lateinit var btnMapModeRoute: TextView
+    private lateinit var tabLocation: TextView
+    private lateinit var tabRoute: TextView
+    private lateinit var tabAdvanced: TextView
+    private lateinit var panelLocation: View
+    private lateinit var panelRoute: View
+    private lateinit var panelAdvanced: View
+
+    // Tab 1: 单点定位
     private lateinit var etLat: EditText
     private lateinit var etLon: EditText
     private lateinit var etAcc: EditText
     private lateinit var etSpeed: EditText
-    private lateinit var cbGcj: CheckBox
+    private lateinit var etAlt: EditText
+    private lateinit var rgCoordSys: RadioGroup
+    private lateinit var tvFix: TextView
+    private lateinit var tvFavHeader: TextView
     private lateinit var llFavs: LinearLayout
     private lateinit var llCities: LinearLayout
 
-    private var marker: Marker? = null
+    // Tab 2: 路线模拟
+    private lateinit var tvRouteSummary: TextView
+    private lateinit var etRouteSpeed: EditText
+    private lateinit var rgRouteMode: RadioGroup
 
-    /** 程序改开关时置 true，避免触发监听器造成递归保存。 */
+    // Tab 3: 高级与诊断
+    private lateinit var swJitter: SwitchCompat
+    private lateinit var swStepSync: SwitchCompat
+    private lateinit var swHideSelf: SwitchCompat
+    private lateinit var rgWifiMode: RadioGroup
+    private lateinit var etCompatPkgs: EditText
+    private lateinit var tvStatus: TextView
+
+    private var marker: Marker? = null
+    private var routeLine: Polyline? = null
+    private val routeMarkers = mutableListOf<Marker>()
+    private val routePoints = mutableListOf<GpxCodec.Waypoint>()
+
+    private var mapRouteMode = false
     private var suppressSwitch = false
 
-    private val K_FAVS = "favs"
+    private val bgExec = Executors.newSingleThreadExecutor()
     private val REQ_LOC = 1001
+    private val REQ_NOTIF = 1002
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_LOC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            verifyLocation()
+    private val routeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != RouteService.ACTION_UPDATE) return
+            val running = intent.getBooleanExtra(RouteService.EXTRA_RUNNING, false)
+            val lat = intent.getDoubleExtra(RouteService.EXTRA_CUR_LAT, 0.0)
+            val lon = intent.getDoubleExtra(RouteService.EXTRA_CUR_LON, 0.0)
+            val bearing = intent.getFloatExtra(RouteService.EXTRA_CUR_BEARING, 0f)
+            val speed = intent.getFloatExtra(RouteService.EXTRA_CUR_SPEED, 0f)
+            val progress = intent.getIntExtra(RouteService.EXTRA_PROGRESS, 0)
+            if (running && (lat != 0.0 || lon != 0.0)) {
+                etLat.setText(String.format(Locale.US, "%.6f", lat))
+                etLon.setText(String.format(Locale.US, "%.6f", lon))
+                dropMarker(lat, lon, pan = false)
+                tvRouteSummary.text = String.format(
+                    Locale.US,
+                    "运行中 · 进度 %d%% · %.2f m/s · 方位 %.0f°\n当前坐标: %.6f, %.6f",
+                    progress, speed, bearing, lat, lon,
+                )
+            } else {
+                refreshRouteSummary()
+            }
+            refreshHeader()
         }
     }
 
-    /**
-     * 高德瓦片。osmdroid 不内置国内源，OSM 官方瓦片在国内基本不可用，
-     * 这里直接用高德的公开 XYZ 接口（无需 key）。
-     * 注意这套瓦片是 GCJ-02 坐标，与 WGS-84 之间要靠 CoordTransform 换算。
-     */
     private val amapSource = object : OnlineTileSourceBase(
         "AMap", 3, 18, 256, "",
         arrayOf("https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8"),
-        "© AutoNavi"
+        "© AutoNavi",
     ) {
         override fun getTileURLString(pMapTileIndex: Long): String {
             val z = MapTileIndex.getZoom(pMapTileIndex)
@@ -86,42 +136,45 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(
             applicationContext,
-            getSharedPreferences("osmdroid", MODE_PRIVATE)
+            getSharedPreferences("osmdroid", MODE_PRIVATE),
         )
         Configuration.getInstance().userAgentValue = packageName
 
         setContentView(R.layout.activity_main)
         bindViews()
         setupMap()
-        loadConfig()
-        renderFavs()
+        loadInitialState()
         populateCities()
-        tvStatus.text = diagnose()
-        selfTestNetwork()
+        renderFavs()
+        refreshDiagnosticsAsync()
     }
 
-    /**
-     * 直连测一次瓦片接口，用来区分「App 网络不通」和「osmdroid 下载器失效」。
-     * 结果只写 logcat（tag LocSpoofUI），不打扰界面。
-     */
-    private fun selfTestNetwork() {
-        Thread {
-            val url = "https://webrd01.is.autonavi.com/appmaptile" +
-                "?lang=zh_cn&size=1&scale=1&style=8&x=3372&y=1690&z=12"
-            try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("User-Agent", packageName)
-                conn.connect()
-                val code = conn.responseCode
-                val bytes = conn.inputStream.readBytes()
-                android.util.Log.i("LocSpoofUI", "tile test OK: code=$code bytes=${bytes.size}")
-                conn.disconnect()
-            } catch (e: Exception) {
-                android.util.Log.e("LocSpoofUI", "tile test FAILED: ${e.javaClass.simpleName}: ${e.message}")
-            }
-        }.start()
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(RouteService.ACTION_UPDATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(routeReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(routeReceiver, filter)
+        }
+        refreshHeader()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching { unregisterReceiver(routeReceiver) }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_LOC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            verifyLocation()
+        }
     }
 
     private fun bindViews() {
@@ -129,34 +182,127 @@ class MainActivity : AppCompatActivity() {
         swEnable = findViewById(R.id.swEnable)
         tvState = findViewById(R.id.tvState)
         tvCoordSummary = findViewById(R.id.tvCoordSummary)
-        tvStatus = findViewById(R.id.tvStatus)
-        tvFix = findViewById(R.id.tvFix)
+
+        btnMapModePin = findViewById(R.id.btnMapModePin)
+        btnMapModeRoute = findViewById(R.id.btnMapModeRoute)
+        tabLocation = findViewById(R.id.tabLocation)
+        tabRoute = findViewById(R.id.tabRoute)
+        tabAdvanced = findViewById(R.id.tabAdvanced)
+        panelLocation = findViewById(R.id.panelLocation)
+        panelRoute = findViewById(R.id.panelRoute)
+        panelAdvanced = findViewById(R.id.panelAdvanced)
+
         etLat = findViewById(R.id.etLat)
         etLon = findViewById(R.id.etLon)
         etAcc = findViewById(R.id.etAcc)
         etSpeed = findViewById(R.id.etSpeed)
-        cbGcj = findViewById(R.id.cbGcj)
+        etAlt = findViewById(R.id.etAlt)
+        rgCoordSys = findViewById(R.id.rgCoordSys)
+        tvFix = findViewById(R.id.tvFix)
+        tvFavHeader = findViewById(R.id.tvFavHeader)
         llFavs = findViewById(R.id.llFavs)
         llCities = findViewById(R.id.llCities)
 
-        findViewById<Button>(R.id.btnSave).setOnClickListener { save(showToast = true) }
-        findViewById<Button>(R.id.btnFav).setOnClickListener { addFav() }
-        findViewById<Button>(R.id.btnPaste).setOnClickListener { pasteFromClipboard() }
-        findViewById<Button>(R.id.btnVerify).setOnClickListener { verifyLocation() }
-        findViewById<Button>(R.id.btnRestore).setOnClickListener { restoreReal() }
+        tvRouteSummary = findViewById(R.id.tvRouteSummary)
+        etRouteSpeed = findViewById(R.id.etRouteSpeed)
+        rgRouteMode = findViewById(R.id.rgRouteMode)
 
-        swEnable.setOnCheckedChangeListener { _, _ ->
+        swJitter = findViewById(R.id.swJitter)
+        swStepSync = findViewById(R.id.swStepSync)
+        swHideSelf = findViewById(R.id.swHideSelf)
+        rgWifiMode = findViewById(R.id.rgWifiMode)
+        etCompatPkgs = findViewById(R.id.etCompatPkgs)
+        tvStatus = findViewById(R.id.tvStatus)
+
+        // 地图模式
+        btnMapModePin.setOnClickListener { setMapMode(route = false) }
+        btnMapModeRoute.setOnClickListener { setMapMode(route = true) }
+
+        // 三标签切换
+        tabLocation.setOnClickListener { selectTab(0) }
+        tabRoute.setOnClickListener {
+            selectTab(1)
+            setMapMode(route = true)
+        }
+        tabAdvanced.setOnClickListener {
+            selectTab(2)
+            refreshDiagnosticsAsync()
+        }
+
+        // 单点操作
+        findViewById<View>(R.id.btnSave).setOnClickListener { saveLocation(showToast = true) }
+        findViewById<View>(R.id.btnVerify).setOnClickListener { verifyLocation() }
+        findViewById<View>(R.id.btnRestore).setOnClickListener { restoreReal() }
+        findViewById<View>(R.id.btnPaste).setOnClickListener { pasteFromClipboard() }
+        findViewById<View>(R.id.btnFav).setOnClickListener { promptAddFav() }
+
+        swEnable.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitch) return@setOnCheckedChangeListener
-            save(showToast = false)
+            if (!checked && RouteService.isRunning) {
+                RouteService.stop(this)
+            }
+            saveLocation(showToast = false)
             refreshHeader()
         }
+
+        // 路线操作
+        findViewById<View>(R.id.btnSpdWalk).setOnClickListener { etRouteSpeed.setText("1.4") }
+        findViewById<View>(R.id.btnSpdJog).setOnClickListener { etRouteSpeed.setText("2.8") }
+        findViewById<View>(R.id.btnSpdBike).setOnClickListener { etRouteSpeed.setText("5.5") }
+        findViewById<View>(R.id.btnSpdCar).setOnClickListener { etRouteSpeed.setText("12.0") }
+        findViewById<View>(R.id.btnRouteStart).setOnClickListener { startRoutePlayback() }
+        findViewById<View>(R.id.btnRouteStop).setOnClickListener { stopRoutePlayback() }
+        findViewById<View>(R.id.btnRouteUndo).setOnClickListener {
+            if (routePoints.isNotEmpty()) {
+                routePoints.removeAt(routePoints.lastIndex)
+                redrawRouteOverlay()
+                refreshRouteSummary()
+            }
+        }
+        findViewById<View>(R.id.btnRouteClear).setOnClickListener {
+            routePoints.clear()
+            redrawRouteOverlay()
+            refreshRouteSummary()
+        }
+        findViewById<View>(R.id.btnGpxImport).setOnClickListener { importGpxFromClipboard() }
+        findViewById<View>(R.id.btnGpxExport).setOnClickListener { exportGpxToClipboard() }
+
+        // 高级策略
+        findViewById<View>(R.id.btnPresetWechat).setOnClickListener { appendCompatPkg("com.tencent.mm") }
+        findViewById<View>(R.id.btnPresetQq).setOnClickListener { appendCompatPkg("com.tencent.mobileqq") }
+        findViewById<View>(R.id.btnSaveAdvanced).setOnClickListener { saveAdvancedSettings() }
+    }
+
+    private fun selectTab(idx: Int) {
+        val tabs = listOf(tabLocation, tabRoute, tabAdvanced)
+        val panels = listOf(panelLocation, panelRoute, panelAdvanced)
+        tabs.forEachIndexed { i, tv ->
+            val active = i == idx
+            tv.setBackgroundResource(if (active) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+            tv.setTextColor(
+                if (active) Color.WHITE else ContextCompat.getColor(this, R.color.text_secondary)
+            )
+            panels[i].visibility = if (active) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun setMapMode(route: Boolean) {
+        mapRouteMode = route
+        btnMapModePin.setBackgroundResource(if (!route) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+        btnMapModePin.setTextColor(
+            if (!route) Color.WHITE else ContextCompat.getColor(this, R.color.text_secondary)
+        )
+        btnMapModeRoute.setBackgroundResource(if (route) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+        btnMapModeRoute.setTextColor(
+            if (route) Color.WHITE else ContextCompat.getColor(this, R.color.text_secondary)
+        )
     }
 
     private fun setupMap() {
         map.setTileSource(amapSource)
         map.setMultiTouchControls(true)
         map.setBuiltInZoomControls(false)
-        map.controller.setZoom(11.0)
+        map.controller.setZoom(12.0)
 
         map.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
@@ -168,20 +314,22 @@ class MainActivity : AppCompatActivity() {
         }))
     }
 
-    /**
-     * 地图给的是 GCJ-02，内部统一存 WGS-84，所以要反解一次。
-     * 反过来，把已有坐标画到地图上时要先 WGS→GCJ。
-     */
     private fun onMapTap(gcjLat: Double, gcjLon: Double) {
         val (wLat, wLon) = CoordTransform.gcj2wgs(gcjLat, gcjLon)
-        etLat.setText(String.format(Locale.US, "%.6f", wLat))
-        etLon.setText(String.format(Locale.US, "%.6f", wLon))
-        cbGcj.isChecked = false
-        dropMarker(wLat, wLon)
-        refreshHeader()
+        if (mapRouteMode) {
+            routePoints.add(GpxCodec.Waypoint(wLat, wLon))
+            redrawRouteOverlay()
+            refreshRouteSummary()
+        } else {
+            etLat.setText(String.format(Locale.US, "%.6f", wLat))
+            etLon.setText(String.format(Locale.US, "%.6f", wLon))
+            rgCoordSys.check(R.id.rbWgs84)
+            dropMarker(wLat, wLon, pan = true)
+            refreshHeader()
+        }
     }
 
-    private fun dropMarker(wgsLat: Double, wgsLon: Double) {
+    private fun dropMarker(wgsLat: Double, wgsLon: Double, pan: Boolean) {
         val (gLat, gLon) = CoordTransform.wgs2gcj(wgsLat, wgsLon)
         val point = GeoPoint(gLat, gLon)
         marker?.let { map.overlays.remove(it) }
@@ -191,190 +339,206 @@ class MainActivity : AppCompatActivity() {
             title = "目标位置"
         }
         map.overlays.add(marker)
-        map.controller.animateTo(point)
+        if (pan) map.controller.animateTo(point)
         map.invalidate()
     }
 
-    /**
-     * 优先读 /data/system 里真正生效的配置。
-     * 否则会出现「App 显示深圳、hook 实际用北京」的错位——
-     * 用户以为改了没生效，其实改的是本地副本。
-     */
-    private fun loadEffectiveConfig(): Pair<Double, Double>? = runCatching {
-        val proc = ProcessBuilder("su", "-c", "cat /data/system/locspoof.xml")
-            .redirectErrorStream(true).start()
-        val text = proc.inputStream.bufferedReader().readText()
-        proc.waitFor()
-        val lat = Regex("""name="lat"\s+value="([-\d.]+)"""").find(text)
-            ?.groupValues?.get(1)?.toDoubleOrNull()
-        val lon = Regex("""name="lon"\s+value="([-\d.]+)"""").find(text)
-            ?.groupValues?.get(1)?.toDoubleOrNull()
-        if (lat != null && lon != null) lat to lon else null
-    }.getOrNull()
+    private fun redrawRouteOverlay() {
+        routeLine?.let { map.overlays.remove(it) }
+        routeMarkers.forEach { map.overlays.remove(it) }
+        routeMarkers.clear()
 
-    private fun loadConfig() {
+        if (routePoints.isEmpty()) {
+            map.invalidate()
+            return
+        }
+
+        val gcjGeoPoints = routePoints.map { wp ->
+            val (gLat, gLon) = CoordTransform.wgs2gcj(wp.lat, wp.lon)
+            GeoPoint(gLat, gLon)
+        }
+
+        routeLine = Polyline(map).apply {
+            setPoints(gcjGeoPoints)
+            outlinePaint.color = ContextCompat.getColor(this@MainActivity, R.color.accent)
+            outlinePaint.strokeWidth = 9f
+        }
+        map.overlays.add(routeLine)
+
+        // 起终点与途经点标记
+        gcjGeoPoints.forEachIndexed { idx, gp ->
+            val m = Marker(map).apply {
+                position = gp
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                title = when (idx) {
+                    0 -> "起点 #1"
+                    gcjGeoPoints.lastIndex -> "终点 #${idx + 1}"
+                    else -> "航点 #${idx + 1}"
+                }
+            }
+            routeMarkers.add(m)
+            map.overlays.add(m)
+        }
+        map.invalidate()
+    }
+
+    private fun refreshRouteSummary() {
+        if (routePoints.size < 2) {
+            tvRouteSummary.text = "已选 ${routePoints.size} 个航点。请在地图上继续点击添加（至少 2 个点），或导入 GPX。"
+            return
+        }
+        val dist = (0 until routePoints.lastIndex).sumOf { i ->
+            CoordTransform.distanceMeters(
+                routePoints[i].lat, routePoints[i].lon,
+                routePoints[i + 1].lat, routePoints[i + 1].lon,
+            )
+        }
+        val spd = etRouteSpeed.text.toString().toFloatOrNull()?.coerceAtLeast(0.3f) ?: 2.8f
+        val etaSec = (dist / spd).toInt()
+        val distText = if (dist >= 1000) String.format(Locale.US, "%.2f km", dist / 1000.0)
+        else String.format(Locale.US, "%.0f m", dist)
+        tvRouteSummary.text = "已选 ${routePoints.size} 个航点 · 总长 $distText · 单程约 ${etaSec / 60} 分 ${etaSec % 60} 秒"
+    }
+
+    private fun loadInitialState() {
+        val eff = Prefs.readEffective(this)
         val p = Prefs.write(this)
-        val eff = loadEffectiveConfig()
-        val lat = eff?.first ?: p.getFloat(Prefs.K_LAT, 39.908722f).toDouble()
-        val lon = eff?.second ?: p.getFloat(Prefs.K_LON, 116.397499f).toDouble()
+
+        val lat = eff.lat
+            ?: p.getString(Prefs.K_LAT, null)?.toDoubleOrNull()
+            ?: p.getFloat(Prefs.K_LAT_LEGACY, 39.908722f).toDouble()
+        val lon = eff.lon
+            ?: p.getString(Prefs.K_LON, null)?.toDoubleOrNull()
+            ?: p.getFloat(Prefs.K_LON_LEGACY, 116.397499f).toDouble()
+
         etLat.setText(String.format(Locale.US, "%.6f", lat))
         etLon.setText(String.format(Locale.US, "%.6f", lon))
-        etAcc.setText(p.getFloat(Prefs.K_ACC, 5f).toString())
-        etSpeed.setText(p.getFloat(Prefs.K_SPEED, 0f).toString())
+        etAcc.setText(String.format(Locale.US, "%.1f", eff.acc))
+        etSpeed.setText(String.format(Locale.US, "%.1f", eff.speed))
+        etAlt.setText(String.format(Locale.US, "%.1f", eff.alt))
 
         suppressSwitch = true
-        swEnable.isChecked = p.getBoolean(Prefs.K_ENABLED, false)
+        swEnable.isChecked = eff.enabled
         suppressSwitch = false
 
-        dropMarker(lat, lon)
+        swJitter.isChecked = eff.jitter
+        swStepSync.isChecked = eff.stepSync
+        swHideSelf.isChecked = eff.hideSelf
+        etCompatPkgs.setText(eff.compatPkgs)
+        rgWifiMode.check(
+            when (eff.wifiMode) {
+                Prefs.WIFI_MODE_SYNTHETIC -> R.id.rbWifiSynthetic
+                Prefs.WIFI_MODE_COMPAT -> R.id.rbWifiCompat
+                else -> R.id.rbWifiBlock
+            }
+        )
+
+        dropMarker(lat, lon, pan = true)
         refreshHeader()
     }
 
     private fun refreshHeader() {
-        val on = swEnable.isChecked
-        tvState.text = getString(if (on) R.string.state_on else R.string.state_off)
-        tvState.alpha = if (on) 1f else 0.55f
-        tvCoordSummary.text = "${etLat.text}, ${etLon.text}"
+        val runningRoute = RouteService.isRunning
+        val on = swEnable.isChecked || runningRoute
+        tvState.text = getString(
+            when {
+                runningRoute -> R.string.state_route
+                on -> R.string.state_on
+                else -> R.string.state_off
+            }
+        )
+        tvState.setBackgroundResource(if (on) R.drawable.bg_pill_on else R.drawable.bg_pill_off)
+        tvState.setTextColor(
+            ContextCompat.getColor(this, if (on) R.color.success else R.color.pill_off_text)
+        )
+        tvCoordSummary.text = "${etLat.text}, ${etLon.text} (WGS-84)"
     }
 
-    /**
-     * @param showToast 从开关触发时不弹 toast，从按钮触发时弹
-     */
-    private fun save(showToast: Boolean) {
+    private fun selectedCoordSys(): CoordTransform.CoordSys = when (rgCoordSys.checkedRadioButtonId) {
+        R.id.rbGcj02 -> CoordTransform.CoordSys.GCJ02
+        R.id.rbBd09 -> CoordTransform.CoordSys.BD09
+        else -> CoordTransform.CoordSys.WGS84
+    }
+
+    private fun saveLocation(showToast: Boolean) {
         val latRaw = etLat.text.toString().toDoubleOrNull()
         val lonRaw = etLon.text.toString().toDoubleOrNull()
         if (latRaw == null || lonRaw == null) {
-            if (showToast) toast("经纬度格式不对")
+            if (showToast) toast("经纬度格式不正确")
             return
         }
-
-        // 勾了 GCJ-02 说明用户是从高德/腾讯地图上查到的坐标，先换成 WGS-84 再存
-        val (lat, lon) = if (cbGcj.isChecked) {
-            CoordTransform.gcj2wgs(latRaw, lonRaw)
-        } else {
-            latRaw to lonRaw
-        }
+        val (lat, lon) = CoordTransform.toWgs84(latRaw, lonRaw, selectedCoordSys())
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) {
-            toast("坐标超出范围")
+            toast("坐标超出有效范围")
             return
         }
 
-        val acc = etAcc.text.toString().toFloatOrNull() ?: 5f
-        val speed = etSpeed.text.toString().toFloatOrNull() ?: 0f
+        val acc = etAcc.text.toString().toFloatOrNull()?.coerceIn(1f, 500f) ?: 5f
+        val speed = etSpeed.text.toString().toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+        val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
+        val enabled = swEnable.isChecked
 
-        val r = push(
-            Config(lat = lat, lon = lon, acc = acc, speed = speed, bearing = 0f, alt = 45f),
-            enabled = swEnable.isChecked
-        )
+        // 输入转换完成后统一回显为 WGS-84，避免二次点击重复转换
+        if (selectedCoordSys() != CoordTransform.CoordSys.WGS84) {
+            etLat.setText(String.format(Locale.US, "%.6f", lat))
+            etLon.setText(String.format(Locale.US, "%.6f", lon))
+            rgCoordSys.check(R.id.rbWgs84)
+        }
+
+        val cfg = Config(lat = lat, lon = lon, acc = acc, speed = speed, bearing = 0f, alt = alt)
+        Prefs.write(this).edit()
+            .putBoolean(Prefs.K_ENABLED, enabled)
+            .putString(Prefs.K_LAT, String.format(Locale.US, "%.6f", lat))
+            .putString(Prefs.K_LON, String.format(Locale.US, "%.6f", lon))
+            .putFloat(Prefs.K_ACC, acc)
+            .putFloat(Prefs.K_SPEED, speed)
+            .putFloat(Prefs.K_ALT, alt)
+            .apply()
+
+        dropMarker(lat, lon, pan = true)
         refreshHeader()
-        dropMarker(lat, lon)
-        tvStatus.text = diagnose()
-        if (showToast) {
-            toast(
-                if (r.isSuccess) "已生效，无需重启"
-                else "本地已写，但同步失败：${r.exceptionOrNull()?.message}"
-            )
+
+        bgExec.execute {
+            val r = Prefs.syncLocationAndFlag(cfg, enabled)
+            runOnUiThread {
+                if (showToast) {
+                    toast(
+                        if (r.isSuccess) "已即时生效（无需重启）"
+                        else "写入失败（请检查 Root 授权）：${r.exceptionOrNull()?.message}"
+                    )
+                }
+            }
         }
     }
 
-    /**
-     * 关掉伪造，让系统回到真实定位。
-     *
-     * 三件事必须一起做，少一件都不算「恢复」：
-     * 1. `/data/system/locspoof.xml` 写 enabled=false —— system_server 的 `writeToParcel` 随即放行真实坐标；
-     * 2. `Settings.Secure.locspoof_on=0` —— 目标 App 进程里的 WiFi 扫描屏蔽随之解除
-     *    （这个通道是给作用域内的 App 用的，它们读不到 /data/system）；
-     * 3. 主动要一次定位，把真实值显示出来，让用户当场看见恢复成功。
-     *
-     * 不需要重启、不需要卸载、也不需要关掉 LSPosed 模块——伪造是在每次
-     * `writeToParcel` 时按配置决定的，配置一改就即时生效。
-     */
     private fun restoreReal() {
+        if (RouteService.isRunning) {
+            RouteService.stop(this)
+        }
         suppressSwitch = true
         swEnable.isChecked = false
         suppressSwitch = false
-
-        // 关掉伪造时坐标本身用什么无所谓（hook 会直接放行），但保住用户填的值，
-        // 下次重新开启还是这个点。
-        val (lat, lon) = runCatching {
-            etLat.text.toString().toDouble() to etLon.text.toString().toDouble()
-        }.getOrElse { loadEffectiveConfig() ?: (39.9042 to 116.4074) }
-
-        val acc = etAcc.text.toString().toFloatOrNull() ?: 5f
-        val speed = etSpeed.text.toString().toFloatOrNull() ?: 0f
-
-        val r = push(
-            Config(lat = lat, lon = lon, acc = acc, speed = speed, bearing = 0f, alt = 45f),
-            enabled = false
-        )
         refreshHeader()
-        tvStatus.text = diagnose()
-        tvFix.text = ""
 
-        if (r.isSuccess) {
-            toast("已关闭伪造，正在取一次真实坐标…")
-            tvFix.postDelayed({ verifyLocation() }, 900)
-        } else {
-            toast("关闭失败：${r.exceptionOrNull()?.message}")
+        val lat = etLat.text.toString().toDoubleOrNull() ?: 39.908722
+        val lon = etLon.text.toString().toDoubleOrNull() ?: 116.397499
+        val acc = etAcc.text.toString().toFloatOrNull() ?: 5f
+        val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
+        val cfg = Config(lat, lon, acc, 0f, 0f, alt)
+
+        bgExec.execute {
+            val r = Prefs.syncLocationAndFlag(cfg, enabled = false)
+            runOnUiThread {
+                if (r.isSuccess) {
+                    toast("已恢复真实定位，正在校验回包…")
+                    tvFix.postDelayed({ verifyLocation() }, 950)
+                } else {
+                    toast("关闭失败：${r.exceptionOrNull()?.message}")
+                }
+            }
         }
     }
 
-    /**
-     * 把配置推到两个通道：/data/system（system_server）+ Settings.Secure（目标 App 进程）。
-     * 两处都成功才算成功——只推一处会出现「系统是真的、App 还是假的」这种半残状态。
-     */
-    private fun push(cfg: Config, enabled: Boolean): Result<String> {
-        // prefs 只用作本界面的记忆；真正生效的配置由 pushToSystem 直接落到 /data/system。
-        Prefs.write(this).edit()
-            .putBoolean(Prefs.K_ENABLED, enabled)
-            .putFloat(Prefs.K_LAT, cfg.lat.toFloat())
-            .putFloat(Prefs.K_LON, cfg.lon.toFloat())
-            .putFloat(Prefs.K_ACC, cfg.acc)
-            .putFloat(Prefs.K_SPEED, cfg.speed)
-            .putFloat(Prefs.K_BEARING, cfg.bearing)
-            .putFloat(Prefs.K_ALT, cfg.alt)
-            .commit()
-
-        val sys = Prefs.pushToSystem(this, cfg, enabled)
-        val flag = Prefs.syncFlag(enabled)
-        // 坐标也要进 Settings.Secure：不开 system_server 作用域时，
-        // 目标 App 进程里的 getter hook 全靠这条通道拿目标坐标。
-        val geo = Prefs.syncGeo(cfg)
-        android.util.Log.i(
-            "LocSpoofUI",
-            "push: ${cfg.lat},${cfg.lon} enabled=$enabled " +
-                "system=${sys.isSuccess}:${sys.exceptionOrNull()?.message ?: ""} " +
-                "flag=${flag.isSuccess}:${flag.exceptionOrNull()?.message ?: ""} " +
-                "geo=${geo.isSuccess}:${geo.exceptionOrNull()?.message ?: ""}"
-        )
-
-        // 成功判定只看 App 侧通道（flag + geo）。
-        //
-        // `/data/system/locspoof.xml` 只有 system_server 才读得到，而当前架构
-        // （README 0.5 节）只勾目标 App、不勾系统框架 —— 这条路根本不在生效链路上。
-        // 把它当成失败条件，会在 root 环境受限的机器上（虚拟机、部分 ROM）
-        // 明明坐标已经写进 Settings.Secure 了，界面却报「同步失败」。
-        return when {
-            !flag.isSuccess -> Result.failure(
-                IllegalStateException("写开关失败（目标 App 侧仍会屏蔽）：${flag.exceptionOrNull()?.message}")
-            )
-            !geo.isSuccess -> Result.failure(
-                IllegalStateException("写坐标失败（目标 App 拿不到目标坐标）：${geo.exceptionOrNull()?.message}")
-            )
-            !sys.isSuccess -> Result.success(
-                "已生效（App 侧通道正常）；/data/system 同步失败：" +
-                    "${sys.exceptionOrNull()?.message} —— 只勾目标 App 时不影响生效"
-            )
-            else -> Result.success("ok")
-        }
-    }
-
-    /**
-     * 向系统要一次定位，把回包原样显示出来。
-     *
-     * 这是唯一能回答「到底生效没有」的检查：前面那些自检只证明配置写得进去，
-     * 而这里证明的是 system_server 真的把伪装值发给了定位请求方。
-     */
     private fun verifyLocation() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
@@ -385,179 +549,325 @@ class MainActivity : AppCompatActivity() {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ),
-                REQ_LOC
+                REQ_LOC,
             )
-            toast("先给定位权限，再点一次")
+            toast("请先授予定位权限后再点验证")
             return
         }
 
-        val target = loadEffectiveConfig()
-        val spoofing = swEnable.isChecked
-        tvFix.text = "取定位中…"
+        val eff = Prefs.readEffective(this)
+        val target = if (eff.lat != null && eff.lon != null) eff.lat to eff.lon else null
+        val spoofing = eff.enabled
+
+        tvFix.visibility = View.VISIBLE
+        tvFix.text = "正在向系统请求定位…"
         val lm = getSystemService(LocationManager::class.java)
-            ?: run { tvFix.text = "拿不到 LocationManager"; return }
+            ?: run { tvFix.text = "无法获取 LocationManager"; return }
 
         fun describe(src: String, l: Location): String {
-            val same = target != null &&
-                Math.abs(l.latitude - target.first) < 1e-4 &&
-                Math.abs(l.longitude - target.second) < 1e-4
-            // 关掉伪造时，回包「和配置不一致」正是我们要的结果，别让它显示成错误
-            val verdict = when {
-                !spoofing -> "已关闭伪造，这是系统真实坐标"
-                same -> "✓ 与配置一致"
-                else -> "✗ 与配置不一致"
+            val distM = target?.let {
+                CoordTransform.distanceMeters(l.latitude, l.longitude, it.first, it.second)
             }
+            val verdict = when {
+                !spoofing -> "真实定位（伪造已关闭）"
+                distM != null && distM < 15.0 ->
+                    String.format(Locale.US, "✓ 已命中目标（偏差 %.1fm）", distM)
+                else -> "✗ 未命中目标（请检查 LSPosed 作用域是否勾选本 App）"
+            }
+            @Suppress("DEPRECATION")
+            val isMock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) l.isMock else l.isFromMockProvider
+            val sats = l.extras?.getInt("satellites", -1) ?: -1
+            val satInfo = if (sats > 0) "  卫星=$sats" else ""
             return String.format(
                 Locale.US,
-                "回包[%s] %.6f, %.6f\n精度 %.1fm   mock=%s   %s",
-                src, l.latitude, l.longitude, l.accuracy,
-                if (l.isFromMockProvider) "是" else "否",
-                verdict
+                "回包[%s] %.6f, %.6f\nprovider=%s  精度=%.1fm  mock=%s%s\n%s",
+                src, l.latitude, l.longitude, l.provider, l.accuracy,
+                if (isMock) "是" else "否", satInfo, verdict,
             )
         }
 
-        fun logit(src: String, l: Location?) {
-            android.util.Log.i(
-                "LocSpoofUI",
-                "verify[$src] ${l?.latitude},${l?.longitude} acc=${l?.accuracy} mock=${l?.isFromMockProvider}"
-            )
-        }
+        runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }
+            .getOrNull()?.let { tvFix.text = describe("缓存-gps", it) }
+            ?: runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }
+                .getOrNull()?.let { tvFix.text = describe("缓存-network", it) }
 
-        // 先亮出系统缓存值：这一条已经足以证明 hook 生效，
-        // 因为 Location 跨进程必然走 writeToParcel。
-        runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }
-            .getOrNull()?.let {
-                logit("缓存-network", it)
-                tvFix.text = describe("缓存-network", it)
-            }
-
-        val gotFresh = java.util.concurrent.atomic.AtomicBoolean(false)
+        val gotFresh = AtomicBoolean(false)
         val providers = lm.getProviders(true)
         if (providers.isEmpty()) {
-            tvFix.text = "${tvFix.text}\n没有任何可用 provider"
+            tvFix.text = "${tvFix.text}\n无可用定位 Provider"
             return
         }
 
         lateinit var listener: LocationListener
-        val stop = {
-            runCatching { lm.removeUpdates(listener) }
-        }
-        listener = object : LocationListener {
-            override fun onLocationChanged(l: Location) {
-                gotFresh.set(true)
-                logit("新鲜", l)
-                tvFix.text = describe("新鲜", l)
-                stop()
-            }
+        val stop = { runCatching { lm.removeUpdates(listener) } }
+        listener = LocationListener { l ->
+            gotFresh.set(true)
+            tvFix.text = describe("实时", l)
+            stop()
         }
 
         providers.forEach { p ->
-            runCatching { lm.requestLocationUpdates(p, 0L, 0f, listener, Looper.getMainLooper()) }
+            runCatching { lm.requestLocationUpdates(p, 1000L, 0f, listener, Looper.getMainLooper()) }
         }
-
         tvFix.postDelayed({
             stop()
             if (!gotFresh.get()) {
-                tvFix.text = "${tvFix.text}\n（8s 内没等到新定位，上面是系统缓存值）"
+                tvFix.text = "${tvFix.text}\n（8s 内未等到新回调，上方为缓存值）"
             }
         }, 8000)
     }
 
-    private fun addFav() {        val lat = etLat.text.toString().takeIf { it.isNotBlank() } ?: return
-        val lon = etLon.text.toString().takeIf { it.isNotBlank() } ?: return
-        val p = Prefs.write(this)
-        val list = (p.getString(K_FAVS, "") ?: "")
-            .split(";").filter { it.isNotBlank() }.toMutableList()
-        val entry = "$lat,$lon"
-        list.remove(entry)
-        list.add(0, entry)
-        while (list.size > 6) list.removeAt(list.size - 1)
-        p.edit().putString(K_FAVS, list.joinToString(";")).commit()
-        renderFavs()
-        toast("已收藏")
+    // ---- 路线模拟 ----
+
+    private fun startRoutePlayback() {
+        if (routePoints.size < 2) {
+            toast("请先在地图上点选至少 2 个航点，或导入 GPX")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        val speed = etRouteSpeed.text.toString().toFloatOrNull()?.coerceIn(0.3f, 80f) ?: 2.8f
+        val acc = etAcc.text.toString().toFloatOrNull()?.coerceIn(1f, 50f) ?: 5f
+        val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
+        val mode = when (rgRouteMode.checkedRadioButtonId) {
+            R.id.rbOnce -> RouteService.MODE_ONCE
+            R.id.rbPingPong -> RouteService.MODE_PINGPONG
+            else -> RouteService.MODE_LOOP
+        }
+        suppressSwitch = true
+        swEnable.isChecked = true
+        suppressSwitch = false
+
+        RouteService.start(this, routePoints.toList(), speed, acc, alt, mode)
+        refreshHeader()
+        toast("路线模拟已启动（后台持续运行）")
     }
 
-    /** 城市坐标用 WGS-84，离线可用。地图依赖网络，城市按钮不依赖。 */
+    private fun stopRoutePlayback() {
+        RouteService.stop(this)
+        refreshHeader()
+        refreshRouteSummary()
+        toast("已停止路线模拟")
+    }
+
+    private fun importGpxFromClipboard() {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.text?.toString() ?: ""
+        if (text.isBlank()) {
+            toast("请先复制 GPX 文本或坐标列表到剪贴板")
+            return
+        }
+        val pts = GpxCodec.parse(text)
+        if (pts.size < 2) {
+            toast("剪贴板中未解析到有效路线（至少 2 个航点）")
+            return
+        }
+        routePoints.clear()
+        routePoints.addAll(pts)
+        redrawRouteOverlay()
+        refreshRouteSummary()
+        val first = pts.first()
+        dropMarker(first.lat, first.lon, pan = true)
+        toast("已导入 ${pts.size} 个航点")
+    }
+
+    private fun exportGpxToClipboard() {
+        if (routePoints.size < 2) {
+            toast("当前路线不足 2 个航点")
+            return
+        }
+        val gpx = GpxCodec.export(routePoints)
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("LocSpoof GPX", gpx))
+        toast("已复制 GPX（${routePoints.size} 个航点）到剪贴板")
+    }
+
+    // ---- 高级策略与诊断 ----
+
+    private fun appendCompatPkg(pkg: String) {
+        val cur = etCompatPkgs.text.toString()
+            .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (pkg !in cur) cur.add(pkg)
+        etCompatPkgs.setText(cur.joinToString(","))
+    }
+
+    private fun saveAdvancedSettings() {
+        val wifiMode = when (rgWifiMode.checkedRadioButtonId) {
+            R.id.rbWifiSynthetic -> Prefs.WIFI_MODE_SYNTHETIC
+            R.id.rbWifiCompat -> Prefs.WIFI_MODE_COMPAT
+            else -> Prefs.WIFI_MODE_BLOCK
+        }
+        val compatPkgs = etCompatPkgs.text.toString()
+        val jitter = swJitter.isChecked
+        val stepSync = swStepSync.isChecked
+        val hideSelf = swHideSelf.isChecked
+
+        bgExec.execute {
+            val r = Prefs.syncAdvanced(wifiMode, compatPkgs, jitter, stepSync, hideSelf)
+            runOnUiThread {
+                toast(
+                    if (r.isSuccess) "高级策略已保存（即时生效）"
+                    else "保存失败：${r.exceptionOrNull()?.message}"
+                )
+                refreshDiagnosticsAsync()
+            }
+        }
+    }
+
+    private fun refreshDiagnosticsAsync() {
+        tvStatus.text = "正在检测环境…"
+        bgExec.execute {
+            val (hasRoot, hasLspd) = Prefs.probeEnvironment()
+            val eff = Prefs.readEffective(this)
+            val wifiLabel = when (eff.wifiMode) {
+                Prefs.WIFI_MODE_SYNTHETIC -> "虚拟 AP 伪装"
+                Prefs.WIFI_MODE_COMPAT -> "全局兼容放行"
+                else -> "严格屏蔽"
+            }
+            val report = buildString {
+                appendLine("版本      : LocSpoof v0.3.0 (API 28+ · 纯 App 架构)")
+                appendLine("Root 授权 : ${if (hasRoot) "✓ 可用" else "✗ 未授权或不可用"}")
+                appendLine("Xposed框架: ${if (hasLspd) "✓ 已检测到 LSPosed / Vector" else "未在 /data/adb 检测到（VMOS 内置框架可忽略）"}")
+                appendLine("总开关    : ${if (eff.enabled) "开" else "关"}")
+                appendLine("生效坐标  : ${if (eff.lat != null && eff.lon != null) String.format(Locale.US, "%.6f, %.6f", eff.lat, eff.lon) else "未写入"}")
+                appendLine("WiFi 策略 : $wifiLabel")
+                appendLine("兼容白名单: ${eff.compatPkgs.ifBlank { "（空）" }}")
+                appendLine("拟真/步频 : 漂移=${if (eff.jitter) "开" else "关"}  步频同步=${if (eff.stepSync) "开" else "关"}  自隐藏=${if (eff.hideSelf) "开" else "关"}")
+                append("作用域提醒: 仅勾选目标 App + com.air.locspoof，切勿勾选系统框架")
+            }
+            runOnUiThread { tvStatus.text = report }
+        }
+    }
+
+    // ---- 收藏与快捷城市 ----
+
     private data class City(val name: String, val lat: Double, val lon: Double)
 
     private val CITIES = listOf(
-        City("北京", 39.9042, 116.4074),
-        City("上海", 31.2304, 121.4737),
-        City("广州", 23.1291, 113.2644),
-        City("深圳", 22.5431, 114.0579),
-        City("杭州", 30.2741, 120.1551),
-        City("成都", 30.5728, 104.0668),
-        City("武汉", 30.5928, 114.3055),
-        City("西安", 34.3416, 108.9398),
-        City("南京", 32.0603, 118.7969),
-        City("重庆", 29.5630, 106.5516),
+        City("北京", 39.908722, 116.397499),
+        City("上海", 31.230416, 121.473701),
+        City("广州", 23.129110, 113.264385),
+        City("深圳", 22.543096, 114.057865),
+        City("杭州", 30.274085, 120.155070),
+        City("成都", 30.572816, 104.066801),
+        City("武汉", 30.592849, 114.305539),
+        City("西安", 34.341574, 108.939770),
+        City("南京", 32.060255, 118.796877),
+        City("重庆", 29.563010, 106.551557),
     )
 
     private fun populateCities() {
         llCities.removeAllViews()
         for (c in CITIES) {
-            val b = Button(this).apply {
-                text = c.name
-                textSize = 12f
-                setPadding(30, 0, 30, 0)
-                setOnClickListener {
-                    etLat.setText(String.format(Locale.US, "%.6f", c.lat))
-                    etLon.setText(String.format(Locale.US, "%.6f", c.lon))
-                    cbGcj.isChecked = false
-                    save(showToast = true)
-                }
+            llCities.addView(makeChip(c.name) {
+                etLat.setText(String.format(Locale.US, "%.6f", c.lat))
+                etLon.setText(String.format(Locale.US, "%.6f", c.lon))
+                rgCoordSys.check(R.id.rbWgs84)
+                saveLocation(showToast = true)
+            })
+        }
+    }
+
+    private fun promptAddFav() {
+        val latRaw = etLat.text.toString().toDoubleOrNull()
+        val lonRaw = etLon.text.toString().toDoubleOrNull()
+        if (latRaw == null || lonRaw == null) {
+            toast("请先填写有效坐标")
+            return
+        }
+        val (lat, lon) = CoordTransform.toWgs84(latRaw, lonRaw, selectedCoordSys())
+        val input = EditText(this).apply {
+            hint = "地点名称（如 图书馆、公司）"
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("收藏当前地点")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val label = input.text.toString().trim()
+                    .replace("|", "").replace(";", "")
+                    .ifEmpty { String.format(Locale.US, "%.3f,%.3f", lat, lon) }
+                addFav(label, lat, lon)
             }
-            llCities.addView(
-                b,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 10 }
-            )
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addFav(label: String, lat: Double, lon: Double) {
+        val p = Prefs.write(this)
+        val list = loadFavEntries().toMutableList()
+        val entry = "$label|${String.format(Locale.US, "%.6f", lat)}|${String.format(Locale.US, "%.6f", lon)}"
+        list.removeAll { it.startsWith("$label|") }
+        list.add(0, entry)
+        while (list.size > 12) list.removeAt(list.lastIndex)
+        p.edit().putString(Prefs.K_FAVS, list.joinToString(";")).apply()
+        renderFavs()
+        toast("已收藏「$label」")
+    }
+
+    private fun loadFavEntries(): List<String> {
+        val p = Prefs.write(this)
+        val v2 = p.getString(Prefs.K_FAVS, null)
+        if (!v2.isNullOrBlank()) return v2.split(";").filter { it.isNotBlank() }
+        // 兼容旧版收藏格式 "lat,lon;..."
+        val legacy = p.getString(Prefs.K_FAVS_LEGACY, "") ?: ""
+        return legacy.split(";").filter { it.contains(",") }.mapNotNull { item ->
+            val parts = item.split(",")
+            val lat = parts.getOrNull(0)?.toDoubleOrNull() ?: return@mapNotNull null
+            val lon = parts.getOrNull(1)?.toDoubleOrNull() ?: return@mapNotNull null
+            "${String.format(Locale.US, "%.3f,%.3f", lat, lon)}|$lat|$lon"
         }
     }
 
     private fun renderFavs() {
         llFavs.removeAllViews()
-        val list = (Prefs.write(this).getString(K_FAVS, "") ?: "")
-            .split(";").filter { it.isNotBlank() }
+        val list = loadFavEntries()
+        tvFavHeader.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
         if (list.isEmpty()) return
 
         for (item in list) {
-            val parts = item.split(",")
-            if (parts.size != 2) continue
-            val lat = parts[0].toDoubleOrNull() ?: continue
-            val lon = parts[1].toDoubleOrNull() ?: continue
+            val parts = item.split("|")
+            if (parts.size != 3) continue
+            val label = parts[0]
+            val lat = parts[1].toDoubleOrNull() ?: continue
+            val lon = parts[2].toDoubleOrNull() ?: continue
 
-            val b = Button(this).apply {
-                text = String.format(Locale.US, "%.4f, %.4f", lat, lon)
-                textSize = 11f
-                setPadding(24, 0, 24, 0)
-                setOnClickListener {
-                    etLat.setText(String.format(Locale.US, "%.6f", lat))
-                    etLon.setText(String.format(Locale.US, "%.6f", lon))
-                    cbGcj.isChecked = false
-                    save(showToast = true)
-                }
-                setOnLongClickListener {
-                    val p = Prefs.write(this@MainActivity)
-                    val cur = (p.getString(K_FAVS, "") ?: "")
-                        .split(";").filter { it.isNotBlank() && it != item }
-                    p.edit().putString(K_FAVS, cur.joinToString(";")).commit()
-                    renderFavs()
-                    toast("已移除收藏")
-                    true
-                }
+            val chip = makeChip(label) {
+                etLat.setText(String.format(Locale.US, "%.6f", lat))
+                etLon.setText(String.format(Locale.US, "%.6f", lon))
+                rgCoordSys.check(R.id.rbWgs84)
+                saveLocation(showToast = true)
             }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = 12 }
-            llFavs.addView(b, lp)
+            chip.setOnLongClickListener {
+                val cur = loadFavEntries().filter { it != item }
+                Prefs.write(this).edit().putString(Prefs.K_FAVS, cur.joinToString(";")).apply()
+                renderFavs()
+                toast("已移除收藏「$label」")
+                true
+            }
+            llFavs.addView(chip)
         }
     }
 
-    /** 支持 "39.9,116.4"、"39.9 116.4"，以及从地图 App 复制出来的任意含两个小数的文本。 */
+    private fun makeChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 12f
+        gravity = Gravity.CENTER
+        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+        setBackgroundResource(R.drawable.bg_chip)
+        setPadding(28, 12, 28, 12)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = 12 }
+        setOnClickListener { onClick() }
+    }
+
     private fun pasteFromClipboard() {
         val cm = getSystemService(ClipboardManager::class.java)
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
@@ -567,48 +877,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val nums = Regex("""-?\d{1,3}\.\d{3,}""").findAll(text)
-            .map { it.value.toDouble() }.toList()
+            .mapNotNull { it.value.toDoubleOrNull() }.toList()
         if (nums.size < 2) {
-            toast("没找到一对经纬度")
+            toast("剪贴板里没找到一对经纬度")
             return
         }
-        etLat.setText(String.format(Locale.US, "%.6f", nums[0]))
-        etLon.setText(String.format(Locale.US, "%.6f", nums[1]))
-        cbGcj.isChecked = true // 从地图 App 复制的多半是 GCJ-02
+        // 自动识别「经度在前、纬度在后」（如国内常见 116.397, 39.908）
+        val (lat, lon) = if (nums[0] > 90.0 && nums[1] in -90.0..90.0) {
+            nums[1] to nums[0]
+        } else {
+            nums[0] to nums[1]
+        }
+        etLat.setText(String.format(Locale.US, "%.6f", lat))
+        etLon.setText(String.format(Locale.US, "%.6f", lon))
+        rgCoordSys.check(R.id.rbGcj02)
         refreshHeader()
-        toast("已粘贴。若来源是高德/腾讯，保持「输入是GCJ-02」勾选")
+        toast("已粘贴（默认选 GCJ-02；如为百度坐标请选 BD-09，标准坐标请选 WGS-84）")
     }
-
-    private fun diagnose(): String = buildString {
-        appendLine("root      : ${if (hasSu()) "✓" else "✗ 需要授予 root"}")
-        appendLine(
-            "配置同步  : " + if (suTest("-f /data/system/locspoof.xml"))
-                "✓ /data/system/locspoof.xml" else "✗ 未同步"
-        )
-        val flag = runCatching {
-            android.provider.Settings.Secure.getInt(contentResolver, Prefs.SECURE_KEY, 1)
-        }.getOrDefault(1)
-        appendLine(
-            "App 侧开关: " + if (flag != 0) "开（作用域内 App 的 WiFi 扫描被屏蔽）"
-            else "关（真实扫描已放行）"
-        )
-        val hasLspd = File("/data/adb/lspd").exists() || suTest("-d /data/adb/lspd")
-        append("框架      : ${if (hasLspd) "LSPosed 已装" else "未见 LSPosed"}")
-        append("\n模块在 LSPosed 中启用，并勾选目标 App（不必勾「系统框架」），改动后重启一次")
-    }
-
-    private fun hasSu(): Boolean = runCatching {
-        val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor() == 0 && out.contains("uid=0")
-    }.getOrDefault(false)
-
-    private fun suTest(expr: String): Boolean = runCatching {
-        val p = ProcessBuilder("su", "-c", "test $expr && echo 1")
-            .redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText().trim()
-        p.waitFor() == 0 && out.endsWith("1")
-    }.getOrDefault(false)
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
@@ -624,6 +909,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        bgExec.shutdownNow()
         map.onDetach()
     }
 }
