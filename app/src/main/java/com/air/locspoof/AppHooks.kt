@@ -211,13 +211,16 @@ object AppHooks {
         if (!flags().jitterOn) return base
 
         val now = SystemClock.elapsedRealtime()
+        val moving = base.speed > 0.25f
         if (now - driftAt >= 1000L) {
             driftAt = now
-            // 阻尼随机游走（OU 过程近似）：围绕目标点 ±1.8m 内自然摆动，不跳变
+            // 静止时 ±2.0m 阻尼游走；路线移动中（RouteService 已有横向微摆动）收敛到 ±0.5m，
+            // 防止叠加过抖导致配速波动超出窗口。
+            val maxR = if (moving) 0.55 else 2.2
+            val step = if (moving) Random.nextDouble(0.05, 0.22) else Random.nextDouble(0.15, 0.75)
             val angle = Random.nextDouble(0.0, Math.PI * 2.0)
-            val step = Random.nextDouble(0.15, 0.75)
-            driftNorthM = (driftNorthM * 0.72 + cos(angle) * step).coerceIn(-2.2, 2.2)
-            driftEastM = (driftEastM * 0.72 + sin(angle) * step).coerceIn(-2.2, 2.2)
+            driftNorthM = (driftNorthM * 0.72 + cos(angle) * step).coerceIn(-maxR, maxR)
+            driftEastM = (driftEastM * 0.72 + sin(angle) * step).coerceIn(-maxR, maxR)
             driftAltM = (driftAltM * 0.75f + (Random.nextFloat() - 0.5f) * 0.5f).coerceIn(-0.9f, 0.9f)
             driftAccM = ((Random.nextFloat() - 0.5f) * 0.8f)
             driftCn0Delta = Random.nextInt(-2, 3)

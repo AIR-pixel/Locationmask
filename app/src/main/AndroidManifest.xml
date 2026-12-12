@@ -6,10 +6,11 @@
     <!-- 仅用于界面内「验证定位」自检 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- 路线后台持续模拟前台服务 -->
+    <!-- 路线 / 校园跑后台持续模拟与悬浮摇杆 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>
@@ -22,11 +23,11 @@
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        android:theme="@style/Theme.LocSpoof">
 
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
-            android:value="全链路高自洽定位与路线模拟（App 进程内）：Location/GnssStatus/NMEA/WiFi/基站/步频同步/自隐藏，不挂系统框架。" />
+            android:value="全链路高自洽定位与校园跑路线模拟（App 进程内）：Location/GNSS/NMEA/WiFi/基站/步频同步/悬浮摇杆，不挂系统框架。" />
         <meta-data android:name="xposedminversion" android:value="82" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
@@ -42,6 +43,11 @@
 
         <service
             android:name=".RouteService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".JoystickService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>

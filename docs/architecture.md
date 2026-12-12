@@ -69,7 +69,12 @@ L5  驱动 / 基带芯片
 
 ---
 
-## 4. 坐标系转换与路线插值
+## 4. 坐标系转换、校园跑轨迹引擎与悬浮摇杆
 
-- **内部一律 WGS-84**：高德/腾讯地图采用 GCJ-02，百度采用 BD-09，Android `Location` 标准为 WGS-84。`CoordTransform.kt` 实现 WGS-84 ↔ GCJ-02（5 次不动点迭代反解，厘米级精度）↔ BD-09 双向转换。
-- **路线模拟（`RouteService.kt`）**：使用 `FOREGROUND_SERVICE_DATA_SYNC` 前台服务按 Haversine 球面距离逐段推进，实时计算真北方位角 `bearingDegrees()`，叠加低频正弦 + 随机微扰（±8%）模拟真实行进速度起伏，支持 `ONCE` / `LOOP` / `PINGPONG` 与标准 GPX 1.1 导入导出。
+- **三坐标系统一转换（`CoordTransform.kt`）**：内部一律存标准 WGS-84，支持高德/腾讯 `GCJ-02`（5 次不动点迭代反解，厘米级精度）与百度 `BD-09` 自动换算。
+- **校园跑轨迹引擎（`TrackEngine.kt` + `RouteService.kt`）**：
+  - **标准 400m 操场生成**：基于国际田联直道 84.39m + 半圆弯道 R=36.50m 几何参数，支持任意朝向旋转角（0°–180°）、周长缩放（250–480m）与逆/顺时针切换；
+  - **Catmull-Rom 样条平滑**：将手绘折线航点插值为圆润弧线并计算局部转角；
+  - **拟真配速模型**：组合起步加速（ramp-up）、终点收尾减速、轻度里程疲劳、弯道曲率减速、三频正弦呼吸起伏、横向 ±0.65m 自然摆动与温和海拔起伏；支持目标里程自动停表与暂停/续跑。
+- **跨 App 悬浮虚拟摇杆（`JoystickService.kt`）**：基于 `TYPE_APPLICATION_OVERLAY` 与自定义 Canvas 摇杆，复用单一持久化 `su` 会话实时写入位置与方向，松手自动归零速度。
+- **免 Key 地名搜索（`PlaceSearch.kt`）**：在线走 OpenStreetMap Nominatim / Photon 公开地理编码，断网时自动回退内置城市与高校地标库。

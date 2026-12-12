@@ -2,31 +2,29 @@
 <resources>
     <string name="app_name">LocSpoof</string>
     <string name="state_off">已停用</string>
-    <string name="state_on">伪造生效中</string>
-    <string name="state_route">路线模拟中</string>
-    <string name="hint_lat">纬度 (WGS-84)</string>
-    <string name="hint_lon">经度 (WGS-84)</string>
+    <string name="state_on">定位生效中</string>
+    <string name="state_route">跑步模拟中</string>
+    <string name="state_paused">已暂停</string>
+    <string name="hint_search">搜索地点、高校或粘贴坐标…</string>
+    <string name="hint_lat">纬度</string>
+    <string name="hint_lon">经度</string>
     <string name="hint_acc">精度 m</string>
     <string name="hint_speed">速度 m/s</string>
     <string name="hint_alt">海拔 m</string>
-    <string name="tab_location">单点定位</string>
-    <string name="tab_route">路线模拟</string>
-    <string name="tab_advanced">高级 / 诊断</string>
+    <string name="tab_location">定位</string>
+    <string name="tab_route">校园跑 · 路线</string>
+    <string name="tab_advanced">策略 · 诊断</string>
     <string name="btn_save">应用位置</string>
-    <string name="btn_verify">验证定位</string>
+    <string name="btn_verify">验证</string>
     <string name="btn_restore">恢复真实</string>
     <string name="btn_fav">收藏</string>
     <string name="btn_paste">粘贴</string>
     <string name="label_city">离线快捷城市</string>
-    <string name="label_favs">已收藏地点（短按切换 · 长按删除）</string>
-    <string name="mode_pin">地图点选</string>
-    <string name="mode_route">绘制路线</string>
+    <string name="label_favs">已收藏地点（点按切换 · 长按删除）</string>
+    <string name="mode_pin">点选</string>
+    <string name="mode_route">画线</string>
 
     <string-array name="xposed_scope">
-        <!--
-            只默认勾选本模块自身（供「验证定位」自检），绝对不预选「系统框架」。
-            当前为纯 App 进程内 Hook 架构，目标 App 请在 LSPosed / Vector 管理器中手动勾选。
-        -->
         <item>com.air.locspoof</item>
     </string-array>
 </resources>

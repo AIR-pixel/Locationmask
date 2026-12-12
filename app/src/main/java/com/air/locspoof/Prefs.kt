@@ -29,6 +29,7 @@ object Prefs {
     const val K_ALT = "alt"
     const val K_FAVS = "favs_v2"
     const val K_FAVS_LEGACY = "favs"
+    const val K_SAVED_ROUTES = "saved_routes_v1"
 
     // Settings.Secure 跨进程键
     const val SECURE_KEY = "locspoof_on"
@@ -145,6 +146,11 @@ object Prefs {
             "settings put secure $K_HIDE_SELF ${if (hideSelf) 1 else 0}",
         )
         runSu(cmds.joinToString(" && "))
+    }
+
+    /** 仅快速更新步频同步开关（开跑时自动联动）。 */
+    fun syncStepSync(enabled: Boolean): Result<Unit> = runCatching {
+        runSu("settings put secure $K_STEP_SYNC ${if (enabled) 1 else 0}")
     }
 
     /** 单次 root shell 执行诊断探针，返回 (hasRoot, hasLspd)。 */

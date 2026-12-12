@@ -12,21 +12,32 @@ import android.graphics.Color
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
+import org.json.JSONArray
+import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
@@ -43,13 +54,29 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : AppCompatActivity() {
 
     private lateinit var map: MapView
-    private lateinit var swEnable: SwitchCompat
+    private lateinit var etSearch: EditText
+    private lateinit var swEnable: MaterialSwitch
     private lateinit var tvState: TextView
     private lateinit var tvCoordSummary: TextView
 
-    // 浮层模式与标签
+    // 地图浮层控件
     private lateinit var btnMapModePin: TextView
     private lateinit var btnMapModeRoute: TextView
+    private lateinit var btnLayerToggle: ImageButton
+    private lateinit var btnJoystickFab: ImageButton
+    private lateinit var btnSheetToggle: ImageButton
+    private lateinit var sheetBody: View
+
+    // 实时跑步 HUD
+    private lateinit var hudRunning: View
+    private lateinit var tvHudDist: TextView
+    private lateinit var tvHudPace: TextView
+    private lateinit var tvHudCadence: TextView
+    private lateinit var tvHudTime: TextView
+    private lateinit var btnHudPause: TextView
+    private lateinit var pbHudProgress: ProgressBar
+
+    // 标签
     private lateinit var tabLocation: TextView
     private lateinit var tabRoute: TextView
     private lateinit var tabAdvanced: TextView
@@ -63,21 +90,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etAcc: EditText
     private lateinit var etSpeed: EditText
     private lateinit var etAlt: EditText
-    private lateinit var rgCoordSys: RadioGroup
+    private lateinit var cgCoordSys: ChipGroup
+    private lateinit var llExtraParams: View
+    private lateinit var btnToggleParams: TextView
     private lateinit var tvFix: TextView
     private lateinit var tvFavHeader: TextView
     private lateinit var llFavs: LinearLayout
     private lateinit var llCities: LinearLayout
 
-    // Tab 2: 路线模拟
+    // Tab 2: 校园跑 / 路线
+    private lateinit var llTrackTuner: View
+    private lateinit var tvTrackAngle: TextView
+    private lateinit var btnTrackDir: TextView
+    private lateinit var sliderTrackAngle: Slider
+    private lateinit var sliderTrackLen: Slider
     private lateinit var tvRouteSummary: TextView
-    private lateinit var etRouteSpeed: EditText
-    private lateinit var rgRouteMode: RadioGroup
+    private lateinit var cgGoal: ChipGroup
+    private lateinit var tvPaceReadout: TextView
+    private lateinit var sliderSpeed: Slider
+    private lateinit var chipSmooth: Chip
+    private lateinit var chipRealistic: Chip
+    private lateinit var chipAutoStep: Chip
+    private lateinit var btnRoutePause: TextView
 
-    // Tab 3: 高级与诊断
-    private lateinit var swJitter: SwitchCompat
-    private lateinit var swStepSync: SwitchCompat
-    private lateinit var swHideSelf: SwitchCompat
+    // Tab 3: 防线与诊断
+    private lateinit var swJitter: MaterialSwitch
+    private lateinit var swStepSync: MaterialSwitch
+    private lateinit var swHideSelf: MaterialSwitch
+    private lateinit var swJoystick: MaterialSwitch
     private lateinit var rgWifiMode: RadioGroup
     private lateinit var etCompatPkgs: EditText
     private lateinit var tvStatus: TextView
@@ -87,40 +127,22 @@ class MainActivity : AppCompatActivity() {
     private val routeMarkers = mutableListOf<Marker>()
     private val routePoints = mutableListOf<GpxCodec.Waypoint>()
 
+    // 400m 操场生成器状态
+    private var trackCenter: Pair<Double, Double>? = null
+    private var trackCcw = true
+
     private var mapRouteMode = false
+    private var satelliteLayer = false
+    private var sheetExpanded = true
     private var suppressSwitch = false
+    private var suppressJoySwitch = false
 
     private val bgExec = Executors.newSingleThreadExecutor()
     private val REQ_LOC = 1001
     private val REQ_NOTIF = 1002
 
-    private val routeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != RouteService.ACTION_UPDATE) return
-            val running = intent.getBooleanExtra(RouteService.EXTRA_RUNNING, false)
-            val lat = intent.getDoubleExtra(RouteService.EXTRA_CUR_LAT, 0.0)
-            val lon = intent.getDoubleExtra(RouteService.EXTRA_CUR_LON, 0.0)
-            val bearing = intent.getFloatExtra(RouteService.EXTRA_CUR_BEARING, 0f)
-            val speed = intent.getFloatExtra(RouteService.EXTRA_CUR_SPEED, 0f)
-            val progress = intent.getIntExtra(RouteService.EXTRA_PROGRESS, 0)
-            if (running && (lat != 0.0 || lon != 0.0)) {
-                etLat.setText(String.format(Locale.US, "%.6f", lat))
-                etLon.setText(String.format(Locale.US, "%.6f", lon))
-                dropMarker(lat, lon, pan = false)
-                tvRouteSummary.text = String.format(
-                    Locale.US,
-                    "运行中 · 进度 %d%% · %.2f m/s · 方位 %.0f°\n当前坐标: %.6f, %.6f",
-                    progress, speed, bearing, lat, lon,
-                )
-            } else {
-                refreshRouteSummary()
-            }
-            refreshHeader()
-        }
-    }
-
-    private val amapSource = object : OnlineTileSourceBase(
-        "AMap", 3, 18, 256, "",
+    private val amapStreet = object : OnlineTileSourceBase(
+        "AMapStreet", 3, 18, 256, "",
         arrayOf("https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8"),
         "© AutoNavi",
     ) {
@@ -129,6 +151,38 @@ class MainActivity : AppCompatActivity() {
             val x = MapTileIndex.getX(pMapTileIndex)
             val y = MapTileIndex.getY(pMapTileIndex)
             return "$baseUrl&x=$x&y=$y&z=$z"
+        }
+    }
+
+    /** 高德卫星影像源（画操场跑道与校园打卡点时极其清晰，无需 API Key）。 */
+    private val amapSatellite = object : OnlineTileSourceBase(
+        "AMapSat", 3, 18, 256, "",
+        arrayOf("https://webst01.is.autonavi.com/appmaptile?style=6"),
+        "© AutoNavi Satellite",
+    ) {
+        override fun getTileURLString(pMapTileIndex: Long): String {
+            val z = MapTileIndex.getZoom(pMapTileIndex)
+            val x = MapTileIndex.getX(pMapTileIndex)
+            val y = MapTileIndex.getY(pMapTileIndex)
+            return "$baseUrl&x=$x&y=$y&z=$z"
+        }
+    }
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                RouteService.ACTION_UPDATE -> handleRouteUpdate(intent)
+                JoystickService.ACTION_POS -> {
+                    val lat = intent.getDoubleExtra(JoystickService.EXTRA_LAT, 0.0)
+                    val lon = intent.getDoubleExtra(JoystickService.EXTRA_LON, 0.0)
+                    if (lat != 0.0 || lon != 0.0) {
+                        etLat.setText(String.format(Locale.US, "%.6f", lat))
+                        etLon.setText(String.format(Locale.US, "%.6f", lon))
+                        dropMarker(lat, lon, pan = false)
+                        refreshHeader()
+                    }
+                }
+            }
         }
     }
 
@@ -146,24 +200,29 @@ class MainActivity : AppCompatActivity() {
         loadInitialState()
         populateCities()
         renderFavs()
+        updatePaceReadout(sliderSpeed.value)
         refreshDiagnosticsAsync()
     }
 
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(RouteService.ACTION_UPDATE)
+        val filter = IntentFilter().apply {
+            addAction(RouteService.ACTION_UPDATE)
+            addAction(JoystickService.ACTION_POS)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(routeReceiver, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(serviceReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(routeReceiver, filter)
+            registerReceiver(serviceReceiver, filter)
         }
+        syncJoystickSwitchUi()
         refreshHeader()
     }
 
     override fun onStop() {
         super.onStop()
-        runCatching { unregisterReceiver(routeReceiver) }
+        runCatching { unregisterReceiver(serviceReceiver) }
     }
 
     override fun onRequestPermissionsResult(
@@ -179,12 +238,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         map = findViewById(R.id.map)
+        etSearch = findViewById(R.id.etSearch)
         swEnable = findViewById(R.id.swEnable)
         tvState = findViewById(R.id.tvState)
         tvCoordSummary = findViewById(R.id.tvCoordSummary)
 
         btnMapModePin = findViewById(R.id.btnMapModePin)
         btnMapModeRoute = findViewById(R.id.btnMapModeRoute)
+        btnLayerToggle = findViewById(R.id.btnLayerToggle)
+        btnJoystickFab = findViewById(R.id.btnJoystickFab)
+        btnSheetToggle = findViewById(R.id.btnSheetToggle)
+        sheetBody = findViewById(R.id.sheetBody)
+
+        hudRunning = findViewById(R.id.hudRunning)
+        tvHudDist = findViewById(R.id.tvHudDist)
+        tvHudPace = findViewById(R.id.tvHudPace)
+        tvHudCadence = findViewById(R.id.tvHudCadence)
+        tvHudTime = findViewById(R.id.tvHudTime)
+        btnHudPause = findViewById(R.id.btnHudPause)
+        pbHudProgress = findViewById(R.id.pbHudProgress)
+
         tabLocation = findViewById(R.id.tabLocation)
         tabRoute = findViewById(R.id.tabRoute)
         tabAdvanced = findViewById(R.id.tabAdvanced)
@@ -197,80 +270,249 @@ class MainActivity : AppCompatActivity() {
         etAcc = findViewById(R.id.etAcc)
         etSpeed = findViewById(R.id.etSpeed)
         etAlt = findViewById(R.id.etAlt)
-        rgCoordSys = findViewById(R.id.rgCoordSys)
+        cgCoordSys = findViewById(R.id.cgCoordSys)
+        llExtraParams = findViewById(R.id.llExtraParams)
+        btnToggleParams = findViewById(R.id.btnToggleParams)
         tvFix = findViewById(R.id.tvFix)
         tvFavHeader = findViewById(R.id.tvFavHeader)
         llFavs = findViewById(R.id.llFavs)
         llCities = findViewById(R.id.llCities)
 
+        llTrackTuner = findViewById(R.id.llTrackTuner)
+        tvTrackAngle = findViewById(R.id.tvTrackAngle)
+        btnTrackDir = findViewById(R.id.btnTrackDir)
+        sliderTrackAngle = findViewById(R.id.sliderTrackAngle)
+        sliderTrackLen = findViewById(R.id.sliderTrackLen)
         tvRouteSummary = findViewById(R.id.tvRouteSummary)
-        etRouteSpeed = findViewById(R.id.etRouteSpeed)
-        rgRouteMode = findViewById(R.id.rgRouteMode)
+        cgGoal = findViewById(R.id.cgGoal)
+        tvPaceReadout = findViewById(R.id.tvPaceReadout)
+        sliderSpeed = findViewById(R.id.sliderSpeed)
+        chipSmooth = findViewById(R.id.chipSmooth)
+        chipRealistic = findViewById(R.id.chipRealistic)
+        chipAutoStep = findViewById(R.id.chipAutoStep)
+        btnRoutePause = findViewById(R.id.btnRoutePause)
 
         swJitter = findViewById(R.id.swJitter)
         swStepSync = findViewById(R.id.swStepSync)
         swHideSelf = findViewById(R.id.swHideSelf)
+        swJoystick = findViewById(R.id.swJoystick)
         rgWifiMode = findViewById(R.id.rgWifiMode)
         etCompatPkgs = findViewById(R.id.etCompatPkgs)
         tvStatus = findViewById(R.id.tvStatus)
 
-        // 地图模式
+        // 搜索框
+        findViewById<View>(R.id.btnSearchGo).setOnClickListener { runPlaceSearch() }
+        etSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                runPlaceSearch()
+                true
+            } else false
+        }
+
+        // 地图工具栏
         btnMapModePin.setOnClickListener { setMapMode(route = false) }
         btnMapModeRoute.setOnClickListener { setMapMode(route = true) }
+        btnLayerToggle.setOnClickListener { toggleMapLayer() }
+        btnJoystickFab.setOnClickListener { toggleJoystick(!JoystickService.isRunning) }
+        findViewById<View>(R.id.btnQuickVerify).setOnClickListener {
+            selectTab(0)
+            setSheetExpanded(true)
+            verifyLocation()
+        }
+        btnSheetToggle.setOnClickListener { setSheetExpanded(!sheetExpanded) }
+        findViewById<View>(R.id.sheetHandleArea).setOnClickListener { setSheetExpanded(!sheetExpanded) }
 
-        // 三标签切换
-        tabLocation.setOnClickListener { selectTab(0) }
+        // HUD 控制
+        btnHudPause.setOnClickListener { RouteService.togglePause(this) }
+        findViewById<View>(R.id.btnHudStop).setOnClickListener { stopRoutePlayback() }
+
+        // 标签切换
+        tabLocation.setOnClickListener {
+            selectTab(0)
+            setSheetExpanded(true)
+        }
         tabRoute.setOnClickListener {
             selectTab(1)
+            setSheetExpanded(true)
             setMapMode(route = true)
         }
         tabAdvanced.setOnClickListener {
             selectTab(2)
+            setSheetExpanded(true)
             refreshDiagnosticsAsync()
         }
 
-        // 单点操作
+        // Tab 1 操作
         findViewById<View>(R.id.btnSave).setOnClickListener { saveLocation(showToast = true) }
-        findViewById<View>(R.id.btnVerify).setOnClickListener { verifyLocation() }
         findViewById<View>(R.id.btnRestore).setOnClickListener { restoreReal() }
         findViewById<View>(R.id.btnPaste).setOnClickListener { pasteFromClipboard() }
         findViewById<View>(R.id.btnFav).setOnClickListener { promptAddFav() }
-
+        btnToggleParams.setOnClickListener {
+            val show = llExtraParams.visibility != View.VISIBLE
+            llExtraParams.visibility = if (show) View.VISIBLE else View.GONE
+            btnToggleParams.text = if (show) "收起 ▴" else "微调 ▾"
+        }
+        tvState.setOnClickListener { swEnable.isChecked = !swEnable.isChecked }
         swEnable.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitch) return@setOnCheckedChangeListener
-            if (!checked && RouteService.isRunning) {
-                RouteService.stop(this)
-            }
+            if (!checked && RouteService.isRunning) RouteService.stop(this)
             saveLocation(showToast = false)
             refreshHeader()
         }
 
-        // 路线操作
-        findViewById<View>(R.id.btnSpdWalk).setOnClickListener { etRouteSpeed.setText("1.4") }
-        findViewById<View>(R.id.btnSpdJog).setOnClickListener { etRouteSpeed.setText("2.8") }
-        findViewById<View>(R.id.btnSpdBike).setOnClickListener { etRouteSpeed.setText("5.5") }
-        findViewById<View>(R.id.btnSpdCar).setOnClickListener { etRouteSpeed.setText("12.0") }
+        // Tab 2: 400m 标准操场生成器 + 配速与路线管理
+        findViewById<View>(R.id.btnGenTrack400).setOnClickListener { generateTrackAtMapCenter() }
+        findViewById<View>(R.id.btnTrackRecenter).setOnClickListener { generateTrackAtMapCenter() }
+        btnTrackDir.setOnClickListener {
+            trackCcw = !trackCcw
+            btnTrackDir.text = if (trackCcw) "逆时针" else "顺时针"
+            regenerateCurrentTrack()
+        }
+        sliderTrackAngle.addOnChangeListener { _, _, _ -> regenerateCurrentTrack() }
+        sliderTrackLen.addOnChangeListener { _, _, _ -> regenerateCurrentTrack() }
+
+        sliderSpeed.addOnChangeListener { _, value, _ ->
+            updatePaceReadout(value)
+            refreshRouteSummary()
+        }
+        cgGoal.setOnCheckedStateChangeListener { _, _ -> refreshRouteSummary() }
+        chipSmooth.setOnCheckedChangeListener { _, _ ->
+            if (routePoints.size >= 2) {
+                redrawRouteOverlay(showAllMarkers = routePoints.size <= 20 && llTrackTuner.visibility != View.VISIBLE)
+            }
+        }
+        findViewById<View>(R.id.btnSpdWalk).setOnClickListener { sliderSpeed.value = 1.4f }
+        findViewById<View>(R.id.btnSpdJog).setOnClickListener { sliderSpeed.value = 2.8f }
+        findViewById<View>(R.id.btnSpdCampus).setOnClickListener { sliderSpeed.value = 3.3f }
+        findViewById<View>(R.id.btnSpdFast).setOnClickListener { sliderSpeed.value = 3.9f }
+        findViewById<View>(R.id.btnSpdBike).setOnClickListener { sliderSpeed.value = 5.6f }
+
         findViewById<View>(R.id.btnRouteStart).setOnClickListener { startRoutePlayback() }
+        btnRoutePause.setOnClickListener {
+            if (RouteService.isRunning) RouteService.togglePause(this)
+            else toast("当前未在运行路线模拟")
+        }
         findViewById<View>(R.id.btnRouteStop).setOnClickListener { stopRoutePlayback() }
         findViewById<View>(R.id.btnRouteUndo).setOnClickListener {
             if (routePoints.isNotEmpty()) {
                 routePoints.removeAt(routePoints.lastIndex)
+                llTrackTuner.visibility = View.GONE
                 redrawRouteOverlay()
                 refreshRouteSummary()
             }
         }
         findViewById<View>(R.id.btnRouteClear).setOnClickListener {
             routePoints.clear()
+            trackCenter = null
+            llTrackTuner.visibility = View.GONE
             redrawRouteOverlay()
             refreshRouteSummary()
         }
+        findViewById<View>(R.id.btnRouteSave).setOnClickListener { promptSaveRoute() }
+        findViewById<View>(R.id.btnRouteLibrary).setOnClickListener { showRouteLibraryDialog() }
         findViewById<View>(R.id.btnGpxImport).setOnClickListener { importGpxFromClipboard() }
         findViewById<View>(R.id.btnGpxExport).setOnClickListener { exportGpxToClipboard() }
 
-        // 高级策略
+        // Tab 3: 防线与摇杆
+        swJoystick.setOnCheckedChangeListener { _, checked ->
+            if (suppressJoySwitch) return@setOnCheckedChangeListener
+            toggleJoystick(checked)
+        }
         findViewById<View>(R.id.btnPresetWechat).setOnClickListener { appendCompatPkg("com.tencent.mm") }
         findViewById<View>(R.id.btnPresetQq).setOnClickListener { appendCompatPkg("com.tencent.mobileqq") }
         findViewById<View>(R.id.btnSaveAdvanced).setOnClickListener { saveAdvancedSettings() }
+    }
+
+    private fun setSheetExpanded(expanded: Boolean) {
+        sheetExpanded = expanded
+        sheetBody.visibility = if (expanded) View.VISIBLE else View.GONE
+        btnSheetToggle.rotation = if (expanded) 0f else 180f
+    }
+
+    private fun toggleMapLayer() {
+        satelliteLayer = !satelliteLayer
+        map.setTileSource(if (satelliteLayer) amapSatellite else amapStreet)
+        map.invalidate()
+        toast(if (satelliteLayer) "已切换：高德卫星影像（适合对齐操场跑道）" else "已切换：高德标准地图")
+    }
+
+    private fun toggleJoystick(enable: Boolean) {
+        if (enable) {
+            if (!Settings.canDrawOverlays(this)) {
+                syncJoystickSwitchUi()
+                AlertDialog.Builder(this)
+                    .setTitle("需要悬浮窗权限")
+                    .setMessage("开启悬浮虚拟摇杆需要授予「显示在其他应用上层」权限，是否前往设置？")
+                    .setPositiveButton("去开启") { _, _ ->
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName"),
+                            )
+                        )
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+                return
+            }
+            JoystickService.start(this)
+            toast("悬浮虚拟摇杆已开启")
+        } else {
+            JoystickService.stop(this)
+            toast("悬浮虚拟摇杆已关闭")
+        }
+        syncJoystickSwitchUi()
+    }
+
+    private fun syncJoystickSwitchUi() {
+        suppressJoySwitch = true
+        swJoystick.isChecked = JoystickService.isRunning
+        suppressJoySwitch = false
+        btnJoystickFab.alpha = if (JoystickService.isRunning) 1f else 0.72f
+    }
+
+    private fun runPlaceSearch() {
+        val q = etSearch.text.toString().trim()
+        if (q.isEmpty()) {
+            toast("请输入地名、高校名或经纬度")
+            return
+        }
+        hideKeyboard()
+        toast("正在搜索「$q」…")
+        bgExec.execute {
+            val hits = PlaceSearch.search(q)
+            runOnUiThread {
+                if (hits.isEmpty()) {
+                    toast("未找到匹配地点，可尝试更具体的城市/学校名")
+                    return@runOnUiThread
+                }
+                if (hits.size == 1) {
+                    applySearchHit(hits.first())
+                } else {
+                    val labels = hits.map { "${it.name}\n${it.detail}" }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("选择目标地点")
+                        .setItems(labels) { _, which -> applySearchHit(hits[which]) }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun applySearchHit(hit: PlaceSearch.PlaceResult) {
+        etLat.setText(String.format(Locale.US, "%.6f", hit.lat))
+        etLon.setText(String.format(Locale.US, "%.6f", hit.lon))
+        cgCoordSys.check(R.id.chipWgs84)
+        dropMarker(hit.lat, hit.lon, pan = true)
+        map.controller.setZoom(16.0)
+        refreshHeader()
+        toast("已定位到：${hit.name}（点「应用位置」生效）")
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
     }
 
     private fun selectTab(idx: Int) {
@@ -299,10 +541,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupMap() {
-        map.setTileSource(amapSource)
+        map.setTileSource(amapStreet)
         map.setMultiTouchControls(true)
+        @Suppress("DEPRECATION")
         map.setBuiltInZoomControls(false)
-        map.controller.setZoom(12.0)
+        map.controller.setZoom(14.0)
 
         map.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
@@ -317,13 +560,14 @@ class MainActivity : AppCompatActivity() {
     private fun onMapTap(gcjLat: Double, gcjLon: Double) {
         val (wLat, wLon) = CoordTransform.gcj2wgs(gcjLat, gcjLon)
         if (mapRouteMode) {
+            llTrackTuner.visibility = View.GONE
             routePoints.add(GpxCodec.Waypoint(wLat, wLon))
             redrawRouteOverlay()
             refreshRouteSummary()
         } else {
             etLat.setText(String.format(Locale.US, "%.6f", wLat))
             etLon.setText(String.format(Locale.US, "%.6f", wLon))
-            rgCoordSys.check(R.id.rbWgs84)
+            cgCoordSys.check(R.id.chipWgs84)
             dropMarker(wLat, wLon, pan = true)
             refreshHeader()
         }
@@ -343,7 +587,44 @@ class MainActivity : AppCompatActivity() {
         map.invalidate()
     }
 
-    private fun redrawRouteOverlay() {
+    // ---- 400m 操场一键生成与实时旋转微调 ----
+
+    private fun generateTrackAtMapCenter() {
+        val center = map.mapCenter
+        val (wLat, wLon) = CoordTransform.gcj2wgs(center.latitude, center.longitude)
+        trackCenter = wLat to wLon
+        llTrackTuner.visibility = View.VISIBLE
+        if (map.zoomLevelDouble < 16.5) {
+            map.controller.setZoom(17.5)
+        }
+        regenerateCurrentTrack()
+        toast("已在地图中心生成标准操场跑道（建议开右上角卫星图并拖动滑块对齐）")
+    }
+
+    private fun regenerateCurrentTrack() {
+        val c = trackCenter ?: return
+        val angle = sliderTrackAngle.value
+        val len = sliderTrackLen.value
+        val orientHint = when {
+            angle < 15f || angle > 165f -> "南北向"
+            angle in 75f..105f -> "东西向"
+            else -> "斜向"
+        }
+        tvTrackAngle.text = String.format(Locale.US, "操场朝向: %.0f°（%s） · %.0fm", angle, orientHint, len)
+        val track = TrackEngine.generateStandardTrack(
+            centerLat = c.first,
+            centerLon = c.second,
+            rotationDeg = angle,
+            perimeterMeters = len,
+            counterClockwise = trackCcw,
+        )
+        routePoints.clear()
+        routePoints.addAll(track)
+        redrawRouteOverlay(showAllMarkers = false)
+        refreshRouteSummary()
+    }
+
+    private fun redrawRouteOverlay(showAllMarkers: Boolean = true) {
         routeLine?.let { map.overlays.remove(it) }
         routeMarkers.forEach { map.overlays.remove(it) }
         routeMarkers.clear()
@@ -353,7 +634,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val gcjGeoPoints = routePoints.map { wp ->
+        val displayPts = if (chipSmooth.isChecked && routePoints.size >= 3 && llTrackTuner.visibility != View.VISIBLE) {
+            TrackEngine.smoothCatmullRom(routePoints, closedLoop = false, subdivisionsPerSeg = 4)
+        } else {
+            routePoints
+        }
+
+        val gcjGeoPoints = displayPts.map { wp ->
             val (gLat, gLon) = CoordTransform.wgs2gcj(wp.lat, wp.lon)
             GeoPoint(gLat, gLon)
         }
@@ -365,16 +652,24 @@ class MainActivity : AppCompatActivity() {
         }
         map.overlays.add(routeLine)
 
-        // 起终点与途经点标记
-        gcjGeoPoints.forEachIndexed { idx, gp ->
-            val m = Marker(map).apply {
-                position = gp
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                title = when (idx) {
-                    0 -> "起点 #1"
-                    gcjGeoPoints.lastIndex -> "终点 #${idx + 1}"
-                    else -> "航点 #${idx + 1}"
+        if (showAllMarkers && routePoints.size <= 20) {
+            routePoints.forEachIndexed { idx, wp ->
+                val (gLat, gLon) = CoordTransform.wgs2gcj(wp.lat, wp.lon)
+                val m = Marker(map).apply {
+                    position = GeoPoint(gLat, gLon)
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    title = if (idx == 0) "起点" else if (idx == routePoints.lastIndex) "终点" else "点 #${idx + 1}"
                 }
+                routeMarkers.add(m)
+                map.overlays.add(m)
+            }
+        } else {
+            val first = routePoints.first()
+            val (gLat, gLon) = CoordTransform.wgs2gcj(first.lat, first.lon)
+            val m = Marker(map).apply {
+                position = GeoPoint(gLat, gLon)
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                title = "起跑点"
             }
             routeMarkers.add(m)
             map.overlays.add(m)
@@ -382,23 +677,268 @@ class MainActivity : AppCompatActivity() {
         map.invalidate()
     }
 
+    private fun updatePaceReadout(speedMps: Float) {
+        val pace = TrackEngine.formatPace(speedMps)
+        val cad = TrackEngine.estimateCadence(speedMps)
+        tvPaceReadout.text = String.format(Locale.US, "配速 %s · %.1f m/s · 预估步频 %d spm", pace, speedMps, cad)
+    }
+
     private fun refreshRouteSummary() {
         if (routePoints.size < 2) {
-            tvRouteSummary.text = "已选 ${routePoints.size} 个航点。请在地图上继续点击添加（至少 2 个点），或导入 GPX。"
+            tvRouteSummary.text = "点「一键生成 400m 标准操场」，或在地图点击绘制任意校园路线。"
             return
         }
-        val dist = (0 until routePoints.lastIndex).sumOf { i ->
-            CoordTransform.distanceMeters(
-                routePoints[i].lat, routePoints[i].lon,
-                routePoints[i + 1].lat, routePoints[i + 1].lon,
-            )
-        }
-        val spd = etRouteSpeed.text.toString().toFloatOrNull()?.coerceAtLeast(0.3f) ?: 2.8f
-        val etaSec = (dist / spd).toInt()
+        val dist = TrackEngine.totalDistanceMeters(routePoints)
+        val spd = sliderSpeed.value.coerceAtLeast(0.3f)
+        val (mode, targetKm) = selectedGoalAndMode()
+        val planM = if (targetKm > 0f) targetKm * 1000.0 else dist
+        val eta = TrackEngine.formatDuration((planM / spd).toInt())
         val distText = if (dist >= 1000) String.format(Locale.US, "%.2f km", dist / 1000.0)
         else String.format(Locale.US, "%.0f m", dist)
-        tvRouteSummary.text = "已选 ${routePoints.size} 个航点 · 总长 $distText · 单程约 ${etaSec / 60} 分 ${etaSec % 60} 秒"
+        val goalLabel = if (targetKm > 0f) String.format(Locale.US, "目标 %.1f km（约 %.1f 圈）", targetKm, planM / dist.coerceAtLeast(1.0))
+        else when (mode) {
+            RouteService.MODE_ONCE -> "单次"
+            RouteService.MODE_PINGPONG -> "往返"
+            else -> "无限循环"
+        }
+        tvRouteSummary.text = "单圈/路线长 $distText · $goalLabel · 预计用时 $eta"
     }
+
+    private fun selectedGoalAndMode(): Pair<Int, Float> = when (cgGoal.checkedChipId) {
+        R.id.chipGoal15 -> RouteService.MODE_LOOP to 1.5f
+        R.id.chipGoal20 -> RouteService.MODE_LOOP to 2.0f
+        R.id.chipGoal30 -> RouteService.MODE_LOOP to 3.0f
+        R.id.chipGoal50 -> RouteService.MODE_LOOP to 5.0f
+        R.id.chipGoalOnce -> RouteService.MODE_ONCE to 0f
+        R.id.chipGoalPingPong -> RouteService.MODE_PINGPONG to 0f
+        else -> RouteService.MODE_LOOP to 0f
+    }
+
+    private fun handleRouteUpdate(intent: Intent) {
+        val running = intent.getBooleanExtra(RouteService.EXTRA_RUNNING, false)
+        val paused = intent.getBooleanExtra(RouteService.EXTRA_PAUSED, false)
+        val finished = intent.getBooleanExtra(RouteService.EXTRA_FINISHED, false)
+        val lat = intent.getDoubleExtra(RouteService.EXTRA_CUR_LAT, 0.0)
+        val lon = intent.getDoubleExtra(RouteService.EXTRA_CUR_LON, 0.0)
+        val speed = intent.getFloatExtra(RouteService.EXTRA_CUR_SPEED, 0f)
+        val progress = intent.getIntExtra(RouteService.EXTRA_PROGRESS, 0)
+        val distM = intent.getDoubleExtra(RouteService.EXTRA_DIST_M, 0.0)
+        val targetM = intent.getDoubleExtra(RouteService.EXTRA_TARGET_M, 0.0)
+        val elapsedSec = intent.getIntExtra(RouteService.EXTRA_ELAPSED_SEC, 0)
+        val cadence = intent.getIntExtra(RouteService.EXTRA_CADENCE, 0)
+
+        if (lat != 0.0 || lon != 0.0) {
+            etLat.setText(String.format(Locale.US, "%.6f", lat))
+            etLon.setText(String.format(Locale.US, "%.6f", lon))
+            dropMarker(lat, lon, pan = false)
+        }
+
+        if (running) {
+            hudRunning.visibility = View.VISIBLE
+            tvHudDist.text = if (targetM > 0.0) {
+                String.format(Locale.US, "%.2f/%.1fkm", distM / 1000.0, targetM / 1000.0)
+            } else {
+                String.format(Locale.US, "%.2f km", distM / 1000.0)
+            }
+            tvHudPace.text = if (paused) "已暂停" else TrackEngine.formatPace(speed)
+            tvHudCadence.text = "$cadence"
+            tvHudTime.text = TrackEngine.formatDuration(elapsedSec)
+            pbHudProgress.progress = progress
+            val pauseText = if (paused) "继续" else "暂停"
+            btnHudPause.text = pauseText
+            btnRoutePause.text = pauseText
+        } else {
+            hudRunning.visibility = View.GONE
+            btnRoutePause.text = "暂停"
+            if (finished) {
+                toast(
+                    String.format(
+                        Locale.US,
+                        "已完成目标里程 %.2f km · 用时 %s",
+                        distM / 1000.0,
+                        TrackEngine.formatDuration(elapsedSec),
+                    )
+                )
+            }
+            refreshRouteSummary()
+        }
+        refreshHeader()
+    }
+
+    // ---- 路线启动 / 停止 / 路线库 ----
+
+    private fun startRoutePlayback() {
+        if (routePoints.size < 2) {
+            toast("请先点击「一键生成 400m 标准操场」，或在地图点选至少 2 个航点")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        val speed = sliderSpeed.value
+        val acc = etAcc.text.toString().toFloatOrNull()?.coerceIn(1f, 50f) ?: 5f
+        val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
+        val (mode, targetKm) = selectedGoalAndMode()
+        val smooth = chipSmooth.isChecked
+        val realistic = chipRealistic.isChecked
+
+        // 自动联动开启步频传感器同步
+        if (chipAutoStep.isChecked && !swStepSync.isChecked) {
+            swStepSync.isChecked = true
+            bgExec.execute { Prefs.syncStepSync(true) }
+        }
+
+        suppressSwitch = true
+        swEnable.isChecked = true
+        suppressSwitch = false
+
+        RouteService.start(
+            ctx = this,
+            points = routePoints.toList(),
+            speedMps = speed,
+            acc = acc,
+            alt = alt,
+            mode = mode,
+            targetKm = targetKm,
+            smooth = smooth,
+            realisticPace = realistic,
+        )
+        refreshHeader()
+        toast("校园跑 / 路线模拟已启动")
+    }
+
+    private fun stopRoutePlayback() {
+        RouteService.stop(this)
+        hudRunning.visibility = View.GONE
+        btnRoutePause.text = "暂停"
+        refreshHeader()
+        refreshRouteSummary()
+        toast("已停止模拟")
+    }
+
+    private fun promptSaveRoute() {
+        if (routePoints.size < 2) {
+            toast("当前没有可保存的路线（至少需要 2 个航点）")
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "路线名称（如 北区 400m 操场）"
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("保存到路线库")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { "路线 ${routePoints.size}点" }
+                saveRouteToPrefs(name, routePoints)
+                toast("已保存路线「$name」")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun saveRouteToPrefs(name: String, pts: List<GpxCodec.Waypoint>) {
+        val arr = loadSavedRoutesJson()
+        val newArr = JSONArray()
+        val item = JSONObject().apply {
+            put("name", name)
+            val pArr = JSONArray()
+            for (p in pts) {
+                pArr.put(JSONArray().put(p.lat).put(p.lon))
+            }
+            put("pts", pArr)
+        }
+        newArr.put(item)
+        for (i in 0 until arr.length()) {
+            val old = arr.optJSONObject(i) ?: continue
+            if (old.optString("name") != name && newArr.length() < 15) {
+                newArr.put(old)
+            }
+        }
+        Prefs.write(this).edit().putString(Prefs.K_SAVED_ROUTES, newArr.toString()).apply()
+    }
+
+    private fun loadSavedRoutesJson(): JSONArray {
+        val raw = Prefs.write(this).getString(Prefs.K_SAVED_ROUTES, null) ?: return JSONArray()
+        return runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+    }
+
+    private fun showRouteLibraryDialog() {
+        val arr = loadSavedRoutesJson()
+        if (arr.length() == 0) {
+            toast("路线库为空，生成操场或画好路线后点「保存当前路线」")
+            return
+        }
+        val names = Array(arr.length()) { i ->
+            val obj = arr.getJSONObject(i)
+            val cnt = obj.optJSONArray("pts")?.length() ?: 0
+            "${obj.optString("name")}（${cnt} 点）"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("我的路线库")
+            .setItems(names) { _, which ->
+                val obj = arr.getJSONObject(which)
+                val pArr = obj.optJSONArray("pts") ?: return@setItems
+                val loaded = mutableListOf<GpxCodec.Waypoint>()
+                for (j in 0 until pArr.length()) {
+                    val pair = pArr.optJSONArray(j) ?: continue
+                    loaded.add(GpxCodec.Waypoint(pair.getDouble(0), pair.getDouble(1)))
+                }
+                if (loaded.size >= 2) {
+                    routePoints.clear()
+                    routePoints.addAll(loaded)
+                    llTrackTuner.visibility = View.GONE
+                    redrawRouteOverlay(showAllMarkers = loaded.size <= 20)
+                    refreshRouteSummary()
+                    dropMarker(loaded.first().lat, loaded.first().lon, pan = true)
+                    toast("已加载「${obj.optString("name")}」")
+                }
+            }
+            .setNeutralButton("清空库") { _, _ ->
+                Prefs.write(this).edit().remove(Prefs.K_SAVED_ROUTES).apply()
+                toast("已清空路线库")
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun importGpxFromClipboard() {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.text?.toString() ?: ""
+        if (text.isBlank()) {
+            toast("请先复制 GPX 文本或坐标列表到剪贴板")
+            return
+        }
+        val pts = GpxCodec.parse(text)
+        if (pts.size < 2) {
+            toast("剪贴板中未解析到有效路线（至少 2 个航点）")
+            return
+        }
+        routePoints.clear()
+        routePoints.addAll(pts)
+        llTrackTuner.visibility = View.GONE
+        redrawRouteOverlay(showAllMarkers = pts.size <= 20)
+        refreshRouteSummary()
+        dropMarker(pts.first().lat, pts.first().lon, pan = true)
+        toast("已导入 ${pts.size} 个航点")
+    }
+
+    private fun exportGpxToClipboard() {
+        if (routePoints.size < 2) {
+            toast("当前路线不足 2 个航点")
+            return
+        }
+        val gpx = GpxCodec.export(routePoints)
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("LocSpoof GPX", gpx))
+        toast("已复制 GPX（${routePoints.size} 个航点）到剪贴板")
+    }
+
+    // ---- 单点定位读写与验证 ----
 
     private fun loadInitialState() {
         val eff = Prefs.readEffective(this)
@@ -439,9 +979,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshHeader() {
         val runningRoute = RouteService.isRunning
+        val paused = RouteService.isPaused
         val on = swEnable.isChecked || runningRoute
         tvState.text = getString(
             when {
+                runningRoute && paused -> R.string.state_paused
                 runningRoute -> R.string.state_route
                 on -> R.string.state_on
                 else -> R.string.state_off
@@ -451,12 +993,12 @@ class MainActivity : AppCompatActivity() {
         tvState.setTextColor(
             ContextCompat.getColor(this, if (on) R.color.success else R.color.pill_off_text)
         )
-        tvCoordSummary.text = "${etLat.text}, ${etLon.text} (WGS-84)"
+        tvCoordSummary.text = "${etLat.text}, ${etLon.text}"
     }
 
-    private fun selectedCoordSys(): CoordTransform.CoordSys = when (rgCoordSys.checkedRadioButtonId) {
-        R.id.rbGcj02 -> CoordTransform.CoordSys.GCJ02
-        R.id.rbBd09 -> CoordTransform.CoordSys.BD09
+    private fun selectedCoordSys(): CoordTransform.CoordSys = when (cgCoordSys.checkedChipId) {
+        R.id.chipGcj02 -> CoordTransform.CoordSys.GCJ02
+        R.id.chipBd09 -> CoordTransform.CoordSys.BD09
         else -> CoordTransform.CoordSys.WGS84
     }
 
@@ -476,13 +1018,19 @@ class MainActivity : AppCompatActivity() {
         val acc = etAcc.text.toString().toFloatOrNull()?.coerceIn(1f, 500f) ?: 5f
         val speed = etSpeed.text.toString().toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
         val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
+
+        // 点「应用位置」时若总开关尚未打开，自动帮用户打开，省去多点一次的麻烦
+        if (showToast && !swEnable.isChecked) {
+            suppressSwitch = true
+            swEnable.isChecked = true
+            suppressSwitch = false
+        }
         val enabled = swEnable.isChecked
 
-        // 输入转换完成后统一回显为 WGS-84，避免二次点击重复转换
         if (selectedCoordSys() != CoordTransform.CoordSys.WGS84) {
             etLat.setText(String.format(Locale.US, "%.6f", lat))
             etLon.setText(String.format(Locale.US, "%.6f", lon))
-            rgCoordSys.check(R.id.rbWgs84)
+            cgCoordSys.check(R.id.chipWgs84)
         }
 
         val cfg = Config(lat = lat, lon = lon, acc = acc, speed = speed, bearing = 0f, alt = alt)
@@ -512,9 +1060,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreReal() {
-        if (RouteService.isRunning) {
-            RouteService.stop(this)
-        }
+        if (RouteService.isRunning) RouteService.stop(this)
+        if (JoystickService.isRunning) JoystickService.stop(this)
+        syncJoystickSwitchUi()
+
         suppressSwitch = true
         swEnable.isChecked = false
         suppressSwitch = false
@@ -530,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
             val r = Prefs.syncLocationAndFlag(cfg, enabled = false)
             runOnUiThread {
                 if (r.isSuccess) {
-                    toast("已恢复真实定位，正在校验回包…")
+                    toast("已恢复真实定位，正在验证回包…")
                     tvFix.postDelayed({ verifyLocation() }, 950)
                 } else {
                     toast("关闭失败：${r.exceptionOrNull()?.message}")
@@ -617,76 +1166,6 @@ class MainActivity : AppCompatActivity() {
         }, 8000)
     }
 
-    // ---- 路线模拟 ----
-
-    private fun startRoutePlayback() {
-        if (routePoints.size < 2) {
-            toast("请先在地图上点选至少 2 个航点，或导入 GPX")
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
-        }
-        val speed = etRouteSpeed.text.toString().toFloatOrNull()?.coerceIn(0.3f, 80f) ?: 2.8f
-        val acc = etAcc.text.toString().toFloatOrNull()?.coerceIn(1f, 50f) ?: 5f
-        val alt = etAlt.text.toString().toFloatOrNull() ?: 45f
-        val mode = when (rgRouteMode.checkedRadioButtonId) {
-            R.id.rbOnce -> RouteService.MODE_ONCE
-            R.id.rbPingPong -> RouteService.MODE_PINGPONG
-            else -> RouteService.MODE_LOOP
-        }
-        suppressSwitch = true
-        swEnable.isChecked = true
-        suppressSwitch = false
-
-        RouteService.start(this, routePoints.toList(), speed, acc, alt, mode)
-        refreshHeader()
-        toast("路线模拟已启动（后台持续运行）")
-    }
-
-    private fun stopRoutePlayback() {
-        RouteService.stop(this)
-        refreshHeader()
-        refreshRouteSummary()
-        toast("已停止路线模拟")
-    }
-
-    private fun importGpxFromClipboard() {
-        val cm = getSystemService(ClipboardManager::class.java)
-        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)?.text?.toString() ?: ""
-        if (text.isBlank()) {
-            toast("请先复制 GPX 文本或坐标列表到剪贴板")
-            return
-        }
-        val pts = GpxCodec.parse(text)
-        if (pts.size < 2) {
-            toast("剪贴板中未解析到有效路线（至少 2 个航点）")
-            return
-        }
-        routePoints.clear()
-        routePoints.addAll(pts)
-        redrawRouteOverlay()
-        refreshRouteSummary()
-        val first = pts.first()
-        dropMarker(first.lat, first.lon, pan = true)
-        toast("已导入 ${pts.size} 个航点")
-    }
-
-    private fun exportGpxToClipboard() {
-        if (routePoints.size < 2) {
-            toast("当前路线不足 2 个航点")
-            return
-        }
-        val gpx = GpxCodec.export(routePoints)
-        val cm = getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText("LocSpoof GPX", gpx))
-        toast("已复制 GPX（${routePoints.size} 个航点）到剪贴板")
-    }
-
     // ---- 高级策略与诊断 ----
 
     private fun appendCompatPkg(pkg: String) {
@@ -711,7 +1190,7 @@ class MainActivity : AppCompatActivity() {
             val r = Prefs.syncAdvanced(wifiMode, compatPkgs, jitter, stepSync, hideSelf)
             runOnUiThread {
                 toast(
-                    if (r.isSuccess) "高级策略已保存（即时生效）"
+                    if (r.isSuccess) "防线策略已保存（即时生效）"
                     else "保存失败：${r.exceptionOrNull()?.message}"
                 )
                 refreshDiagnosticsAsync()
@@ -730,21 +1209,20 @@ class MainActivity : AppCompatActivity() {
                 else -> "严格屏蔽"
             }
             val report = buildString {
-                appendLine("版本      : LocSpoof v0.3.0 (API 28+ · 纯 App 架构)")
+                appendLine("版本      : LocSpoof v0.4.0 (API 28+ · 纯 App 架构)")
                 appendLine("Root 授权 : ${if (hasRoot) "✓ 可用" else "✗ 未授权或不可用"}")
                 appendLine("Xposed框架: ${if (hasLspd) "✓ 已检测到 LSPosed / Vector" else "未在 /data/adb 检测到（VMOS 内置框架可忽略）"}")
-                appendLine("总开关    : ${if (eff.enabled) "开" else "关"}")
-                appendLine("生效坐标  : ${if (eff.lat != null && eff.lon != null) String.format(Locale.US, "%.6f, %.6f", eff.lat, eff.lon) else "未写入"}")
-                appendLine("WiFi 策略 : $wifiLabel")
+                appendLine("生效状态  : ${if (eff.enabled) "开" else "关"}  |  WiFi策略: $wifiLabel")
+                appendLine("当前坐标  : ${if (eff.lat != null && eff.lon != null) String.format(Locale.US, "%.6f, %.6f", eff.lat, eff.lon) else "未写入"}")
                 appendLine("兼容白名单: ${eff.compatPkgs.ifBlank { "（空）" }}")
-                appendLine("拟真/步频 : 漂移=${if (eff.jitter) "开" else "关"}  步频同步=${if (eff.stepSync) "开" else "关"}  自隐藏=${if (eff.hideSelf) "开" else "关"}")
+                appendLine("拟真/步频 : 漂移=${if (eff.jitter) "开" else "关"}  步频=${if (eff.stepSync) "开" else "关"}  自隐藏=${if (eff.hideSelf) "开" else "关"}")
                 append("作用域提醒: 仅勾选目标 App + com.air.locspoof，切勿勾选系统框架")
             }
             runOnUiThread { tvStatus.text = report }
         }
     }
 
-    // ---- 收藏与快捷城市 ----
+    // ---- 收藏与离线快捷城市 ----
 
     private data class City(val name: String, val lat: Double, val lon: Double)
 
@@ -758,7 +1236,7 @@ class MainActivity : AppCompatActivity() {
         City("武汉", 30.592849, 114.305539),
         City("西安", 34.341574, 108.939770),
         City("南京", 32.060255, 118.796877),
-        City("重庆", 29.563010, 106.551557),
+        City("重庆", 29.557210, 106.577130),
     )
 
     private fun populateCities() {
@@ -767,7 +1245,7 @@ class MainActivity : AppCompatActivity() {
             llCities.addView(makeChip(c.name) {
                 etLat.setText(String.format(Locale.US, "%.6f", c.lat))
                 etLon.setText(String.format(Locale.US, "%.6f", c.lon))
-                rgCoordSys.check(R.id.rbWgs84)
+                cgCoordSys.check(R.id.chipWgs84)
                 saveLocation(showToast = true)
             })
         }
@@ -782,7 +1260,7 @@ class MainActivity : AppCompatActivity() {
         }
         val (lat, lon) = CoordTransform.toWgs84(latRaw, lonRaw, selectedCoordSys())
         val input = EditText(this).apply {
-            hint = "地点名称（如 图书馆、公司）"
+            hint = "地点名称（如 图书馆、操场）"
             setPadding(36, 24, 36, 24)
         }
         AlertDialog.Builder(this)
@@ -814,7 +1292,6 @@ class MainActivity : AppCompatActivity() {
         val p = Prefs.write(this)
         val v2 = p.getString(Prefs.K_FAVS, null)
         if (!v2.isNullOrBlank()) return v2.split(";").filter { it.isNotBlank() }
-        // 兼容旧版收藏格式 "lat,lon;..."
         val legacy = p.getString(Prefs.K_FAVS_LEGACY, "") ?: ""
         return legacy.split(";").filter { it.contains(",") }.mapNotNull { item ->
             val parts = item.split(",")
@@ -840,7 +1317,7 @@ class MainActivity : AppCompatActivity() {
             val chip = makeChip(label) {
                 etLat.setText(String.format(Locale.US, "%.6f", lat))
                 etLon.setText(String.format(Locale.US, "%.6f", lon))
-                rgCoordSys.check(R.id.rbWgs84)
+                cgCoordSys.check(R.id.chipWgs84)
                 saveLocation(showToast = true)
             }
             chip.setOnLongClickListener {
@@ -856,15 +1333,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        textSize = 12f
+        textSize = 11.5f
         gravity = Gravity.CENTER
         setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
         setBackgroundResource(R.drawable.bg_chip)
-        setPadding(28, 12, 28, 12)
+        setPadding(26, 11, 26, 11)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginEnd = 12 }
+        ).apply { marginEnd = 10 }
         setOnClickListener { onClick() }
     }
 
@@ -882,7 +1359,6 @@ class MainActivity : AppCompatActivity() {
             toast("剪贴板里没找到一对经纬度")
             return
         }
-        // 自动识别「经度在前、纬度在后」（如国内常见 116.397, 39.908）
         val (lat, lon) = if (nums[0] > 90.0 && nums[1] in -90.0..90.0) {
             nums[1] to nums[0]
         } else {
@@ -890,9 +1366,9 @@ class MainActivity : AppCompatActivity() {
         }
         etLat.setText(String.format(Locale.US, "%.6f", lat))
         etLon.setText(String.format(Locale.US, "%.6f", lon))
-        rgCoordSys.check(R.id.rbGcj02)
+        cgCoordSys.check(R.id.chipGcj02)
         refreshHeader()
-        toast("已粘贴（默认选 GCJ-02；如为百度坐标请选 BD-09，标准坐标请选 WGS-84）")
+        toast("已粘贴（默认选 GCJ-02；百度坐标选 BD-09，标准坐标选 WGS-84）")
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
