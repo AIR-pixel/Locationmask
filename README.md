@@ -27,7 +27,7 @@ Android Xposed 模块。在目标 App 的进程内改写定位与传感器输出
 
 ## 安装
 
-1. 从 [Releases](https://github.com/AIR-pixel/locationmask/releases/latest) 下载 `locationmask-v0.5.0.apk` 并安装。
+1. 从 [Releases](https://github.com/AIR-pixel/Locationmask/releases/latest) 下载 `locationmask-v0.5.0.apk` 并安装。
 2. 在 LSPosed / Vector 管理器中启用模块。
 3. 作用域勾选**目标 App** 和 **`com.air.locspoof`**（后者用于界面内自检）。不要勾选「系统框架 / Android 系统」。
 4. 强行停止目标 App，让它重新加载 Hook。
@@ -132,7 +132,7 @@ provider=gps  精度=5.0m  mock=否  卫星=12
 需要 Android SDK 35 和 JDK 17 及以上：
 
 ```bash
-git clone https://github.com/AIR-pixel/locationmask.git
+git clone https://github.com/AIR-pixel/Locationmask.git
 cd locationmask
 gradle :app:assembleDebug --no-daemon
 ```

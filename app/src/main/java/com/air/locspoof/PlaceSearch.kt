@@ -135,7 +135,7 @@ object PlaceSearch {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 5000
             readTimeout = 5000
-            setRequestProperty("User-Agent", "locationmask-Android/0.5 (https://github.com/AIR-pixel/locationmask)")
+            setRequestProperty("User-Agent", "locationmask-Android/0.5 (https://github.com/AIR-pixel/Locationmask)")
         }
         return try {
             if (conn.responseCode != 200) return null
