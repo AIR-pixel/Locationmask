@@ -7,13 +7,13 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * 免 API Key 地名 / 高校 / 坐标搜索。
+ * 免 API Key 地名 / 地标 / 坐标搜索。
  *
  * 优先级：
  * 1. 若输入直接包含一对经纬度，立即解析返回；
  * 2. 在线查询公开地理编码接口（OpenStreetMap Nominatim，返回标准 WGS-84，无需 Key），
  *    失败时回退 Photon (Komoot)；
- * 3. 本地内置常见城市与代表性高校地标库兜底，断网时依旧秒响应。
+ * 3. 本地内置常见城市与地标库兜底，断网时依旧秒响应。
  */
 object PlaceSearch {
 
@@ -26,23 +26,25 @@ object PlaceSearch {
 
     private val OFFLINE_PLACES = listOf(
         PlaceResult("北京 · 天安门广场", "北京市东城区（WGS-84）", 39.908722, 116.397499),
-        PlaceResult("清华大学 · 紫荆操场", "北京市海淀区", 40.008650, 116.322850),
-        PlaceResult("北京大学 · 五四体育场", "北京市海淀区", 39.988260, 116.310680),
+        PlaceResult("北京 · 中关村", "北京市海淀区", 39.981650, 116.316850),
+        PlaceResult("北京 · 奥林匹克公园", "北京市朝阳区", 40.002260, 116.390680),
         PlaceResult("上海 · 人民广场", "上海市黄浦区", 31.230416, 121.473701),
-        PlaceResult("复旦大学 · 邯郸校区", "上海市杨浦区", 31.298910, 121.503780),
-        PlaceResult("上海交通大学 · 闵行校区", "上海市闵行区", 31.025850, 121.436810),
-        PlaceResult("浙江大学 · 紫金港校区", "浙江省杭州市西湖区", 30.303020, 120.086510),
-        PlaceResult("南京大学 · 仙林校区", "江苏省南京市栖霞区", 32.119710, 118.958540),
-        PlaceResult("武汉大学 · 九一二操场", "湖北省武汉市武昌区", 30.537620, 114.364750),
-        PlaceResult("华中科技大学 · 中心操场", "湖北省武汉市洪山区", 30.514280, 114.413910),
-        PlaceResult("中山大学 · 广州南校园", "广东省广州市海珠区", 23.096520, 113.298410),
-        PlaceResult("深圳大学 · 粤海校区", "广东省深圳市南山区", 22.532940, 113.936760),
-        PlaceResult("四川大学 · 望江校区", "四川省成都市武侯区", 30.630820, 104.083740),
-        PlaceResult("西安交通大学 · 兴庆校区", "陕西省西安市碑林区", 34.246280, 108.983950),
-        PlaceResult("广州 · 珠江新城", "广东省广州市天河区", 23.119280, 113.321210),
-        PlaceResult("深圳 · 市民中心", "广东省深圳市福田区", 22.543096, 114.057865),
+        PlaceResult("上海 · 陆家嘴", "上海市浦东新区", 31.239910, 121.503780),
+        PlaceResult("上海 · 虹桥枢纽", "上海市闵行区", 31.194850, 121.320810),
         PlaceResult("杭州 · 西湖", "浙江省杭州市西湖区", 30.259110, 120.148620),
+        PlaceResult("杭州 · 钱江新城", "浙江省杭州市上城区", 30.247020, 120.212510),
+        PlaceResult("南京 · 新街口", "江苏省南京市秦淮区", 32.041710, 118.784540),
+        PlaceResult("南京 · 玄武湖", "江苏省南京市玄武区", 32.075620, 118.798750),
+        PlaceResult("武汉 · 江汉路", "湖北省武汉市江岸区", 30.583280, 114.292910),
+        PlaceResult("武汉 · 光谷广场", "湖北省武汉市洪山区", 30.507280, 114.403910),
+        PlaceResult("广州 · 珠江新城", "广东省广州市天河区", 23.119280, 113.321210),
+        PlaceResult("广州 · 天河体育中心", "广东省广州市天河区", 23.139520, 113.320410),
+        PlaceResult("深圳 · 市民中心", "广东省深圳市福田区", 22.543096, 114.057865),
+        PlaceResult("深圳 · 南山科技园", "广东省深圳市南山区", 22.540940, 113.948760),
         PlaceResult("成都 · 春熙路", "四川省成都市锦江区", 30.656180, 104.081520),
+        PlaceResult("成都 · 天府广场", "四川省成都市青羊区", 30.657820, 104.065740),
+        PlaceResult("西安 · 钟楼", "陕西省西安市碑林区", 34.259280, 108.947950),
+        PlaceResult("西安 · 大雁塔", "陕西省西安市雁塔区", 34.218280, 108.964750),
         PlaceResult("重庆 · 解放碑", "重庆市渝中区", 29.557210, 106.577130),
     )
 
@@ -133,7 +135,7 @@ object PlaceSearch {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 5000
             readTimeout = 5000
-            setRequestProperty("User-Agent", "LocSpoof-Android/0.4 (https://github.com/AIR-pixel/LocSpoof)")
+            setRequestProperty("User-Agent", "locationmask-Android/0.5 (https://github.com/AIR-pixel/locationmask)")
         }
         return try {
             if (conn.responseCode != 200) return null

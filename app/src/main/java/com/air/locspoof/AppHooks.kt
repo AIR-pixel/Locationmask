@@ -48,7 +48,7 @@ import kotlin.random.Random
  */
 object AppHooks {
 
-    private const val TAG = "LocSpoof/App"
+    private const val TAG = "locationmask/App"
     private const val SELF_PKG = "com.air.locspoof"
     private const val SAT_COUNT = FakeLoc.SAT_COUNT
     private const val DELIVER_MAX = 10
@@ -84,6 +84,7 @@ object AppHooks {
             cl = cl,
             isEnabled = { spoofOn() && stepSyncOn() },
             speedProvider = { rawGeo()?.speed ?: 0f },
+            replayProvider = { replayTick() },
         )
         if (pkg != SELF_PKG) {
             hookPackageHide(cl)
@@ -100,6 +101,7 @@ object AppHooks {
         val jitterOn: Boolean,
         val stepSyncOn: Boolean,
         val hideSelfOn: Boolean,
+        val replayOn: Boolean,
     )
 
     @Volatile private var flagsCache: Flags? = null
@@ -130,6 +132,7 @@ object AppHooks {
             val jitter = Settings.Secure.getInt(cr, Prefs.K_JITTER, 1) != 0
             val stepSync = Settings.Secure.getInt(cr, Prefs.K_STEP_SYNC, 0) != 0
             val hideSelf = Settings.Secure.getInt(cr, Prefs.K_HIDE_SELF, 1) != 0
+            val replay = Settings.Secure.getInt(cr, Prefs.K_REPLAY, 0) != 0
 
             Flags(
                 spoofOn = on,
@@ -138,6 +141,7 @@ object AppHooks {
                 jitterOn = jitter,
                 stepSyncOn = stepSync,
                 hideSelfOn = hideSelf,
+                replayOn = replay,
             )
         }.getOrNull()
 
@@ -153,6 +157,7 @@ object AppHooks {
             jitterOn = true,
             stepSyncOn = false,
             hideSelfOn = true,
+            replayOn = false,
         )
     }
 
@@ -161,6 +166,27 @@ object AppHooks {
     private fun wifiMode(): Int = if (compatMode()) Prefs.WIFI_MODE_COMPAT else flags().wifiMode
     private fun stepSyncOn(): Boolean = flags().stepSyncOn
     private fun hideSelfOn(): Boolean = flags().hideSelfOn
+    private fun replayOn(): Boolean = flags().replayOn
+
+    /**
+     * 重演模式下的真实传感器快照（由 [ReplayService] 每 tick 写入 `Settings.Secure`）。
+     * 未处于重演时返回 null，[SensorHooks] 退回合成步频逻辑。
+     */
+    private fun replayTick(): SensorHooks.ReplayTick? {
+        if (!spoofOn() || !replayOn()) return null
+        return runCatching {
+            val app = android.app.AndroidAppHelper.currentApplication()
+                ?: return@runCatching null
+            val cr = app.contentResolver
+            val steps = Settings.Secure.getString(cr, Prefs.K_REPLAY_STEP)?.toFloatOrNull()
+            val pressure = Settings.Secure.getString(cr, Prefs.K_REPLAY_PRESSURE)?.toFloatOrNull()
+            SensorHooks.ReplayTick(
+                steps = steps?.takeIf { it >= 0f },
+                pressure = pressure?.takeIf { it > 0f },
+                alt = rawGeo()?.alt ?: 0f,
+            )
+        }.getOrNull()
+    }
 
     @Volatile private var geoCache: Config? = null
     @Volatile private var geoAt = 0L
@@ -208,7 +234,8 @@ object AppHooks {
 
     private fun geo(): Config? {
         val base = rawGeo() ?: return null
-        if (!flags().jitterOn) return base
+        // 重演模式下位置已是用户实跑的原始数据，不再叠加任何随机漂移
+        if (!flags().jitterOn || replayOn()) return base
 
         val now = SystemClock.elapsedRealtime()
         val moving = base.speed > 0.25f
@@ -287,7 +314,7 @@ object AppHooks {
         hookOne("getBearing") { g, _ -> g.bearing }
 
         // 保留合法标准 provider（gps / network / fused / passive），只把异常/mock provider 归正为 gps。
-        // 早期无条件返回 "gps" 会让按 provider 过滤的 listener（微信/高德 network 通道）直接丢包。
+        // 早期无条件返回 "gps" 会让按 provider 过滤的 listener（走 network 通道的第三方定位 SDK）直接丢包。
         hookOne("getProvider") { _, obj ->
             val p = providerOf(obj)
             if (p == "gps" || p == "network" || p == "fused" || p == "passive") p else "gps"

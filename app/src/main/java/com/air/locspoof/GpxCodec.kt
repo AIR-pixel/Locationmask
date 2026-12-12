@@ -60,14 +60,14 @@ object GpxCodec {
         return pts
     }
 
-    fun export(points: List<Waypoint>, name: String = "LocSpoof Route"): String {
+    fun export(points: List<Waypoint>, name: String = "locationmask Route"): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         val ts = sdf.format(Date())
         return buildString {
             appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-            appendLine("""<gpx version="1.1" creator="LocSpoof" xmlns="http://www.topografix.com/GPX/1/1">""")
+            appendLine("""<gpx version="1.1" creator="locationmask" xmlns="http://www.topografix.com/GPX/1/1">""")
             appendLine("  <metadata><name>${escapeXml(name)}</name><time>$ts</time></metadata>")
             appendLine("  <trk>")
             appendLine("    <name>${escapeXml(name)}</name>")

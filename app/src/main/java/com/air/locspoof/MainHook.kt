@@ -37,5 +37,5 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         AppHooks.install(lpparam)
     }
 
-    private fun log(s: String) = XposedBridge.log("[LocSpoof] $s")
+    private fun log(s: String) = XposedBridge.log("[locationmask] $s")
 }

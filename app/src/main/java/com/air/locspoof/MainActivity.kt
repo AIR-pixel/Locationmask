@@ -79,9 +79,11 @@ class MainActivity : AppCompatActivity() {
     // 标签
     private lateinit var tabLocation: TextView
     private lateinit var tabRoute: TextView
+    private lateinit var tabReplay: TextView
     private lateinit var tabAdvanced: TextView
     private lateinit var panelLocation: View
     private lateinit var panelRoute: View
+    private lateinit var panelReplay: View
     private lateinit var panelAdvanced: View
 
     // Tab 1: 单点定位
@@ -98,7 +100,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llFavs: LinearLayout
     private lateinit var llCities: LinearLayout
 
-    // Tab 2: 校园跑 / 路线
+    // Tab 2: 路线 / 运动
     private lateinit var llTrackTuner: View
     private lateinit var tvTrackAngle: TextView
     private lateinit var btnTrackDir: TextView
@@ -113,7 +115,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipAutoStep: Chip
     private lateinit var btnRoutePause: TextView
 
-    // Tab 3: 防线与诊断
+    // Tab 3: 录制 · 重演
+    private lateinit var tvRecStatus: TextView
+    private lateinit var tvReplaySummary: TextView
+    private lateinit var cgReplayMode: ChipGroup
+    private lateinit var cgReplaySpeed: ChipGroup
+    private lateinit var cgReplayGoal: ChipGroup
+    private lateinit var btnRecStart: TextView
+    private lateinit var btnRecStop: TextView
+    private lateinit var btnReplayStart: TextView
+    private lateinit var btnReplayPause: TextView
+    private lateinit var btnReplayStop: TextView
+
+    // Tab 4: 防线与诊断
     private lateinit var swJitter: MaterialSwitch
     private lateinit var swStepSync: MaterialSwitch
     private lateinit var swHideSelf: MaterialSwitch
@@ -137,9 +151,17 @@ class MainActivity : AppCompatActivity() {
     private var suppressSwitch = false
     private var suppressJoySwitch = false
 
+    /** 轨迹库中当前选中的轨迹（重演用）。 */
+    private var selectedTraceId: String? = null
+    private var selectedTraceName: String = ""
+
+    /** 最近一次启动的是重演（true）还是合成路线模拟（false），用于遥测来源区分。 */
+    private var lastActiveWasReplay = false
+
     private val bgExec = Executors.newSingleThreadExecutor()
     private val REQ_LOC = 1001
     private val REQ_NOTIF = 1002
+    private val REQ_REC = 1003
 
     private val amapStreet = object : OnlineTileSourceBase(
         "AMapStreet", 3, 18, 256, "",
@@ -154,7 +176,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 高德卫星影像源（画操场跑道与校园打卡点时极其清晰，无需 API Key）。 */
+    /** 在线卫星影像图层（对齐跑道线时比标准地图清楚，无需 API Key）。 */
     private val amapSatellite = object : OnlineTileSourceBase(
         "AMapSat", 3, 18, 256, "",
         arrayOf("https://webst01.is.autonavi.com/appmaptile?style=6"),
@@ -172,6 +194,12 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 RouteService.ACTION_UPDATE -> handleRouteUpdate(intent)
+                TraceRecorder.ACTION_UPDATE -> handleRecorderUpdate(intent)
+                ReplayService.ACTION_ERROR -> {
+                    val msg = intent.getStringExtra(ReplayService.EXTRA_MESSAGE) ?: "重演失败"
+                    toast(msg)
+                    tvRecStatus.text = msg
+                }
                 JoystickService.ACTION_POS -> {
                     val lat = intent.getDoubleExtra(JoystickService.EXTRA_LAT, 0.0)
                     val lon = intent.getDoubleExtra(JoystickService.EXTRA_LON, 0.0)
@@ -208,6 +236,8 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         val filter = IntentFilter().apply {
             addAction(RouteService.ACTION_UPDATE)
+            addAction(TraceRecorder.ACTION_UPDATE)
+            addAction(ReplayService.ACTION_ERROR)
             addAction(JoystickService.ACTION_POS)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -233,6 +263,15 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_LOC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             verifyLocation()
+        }
+        if (requestCode == REQ_REC) {
+            val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            if (fine) {
+                launchTraceRecorder()
+            } else {
+                toast("未授予定位权限，无法录制真实轨迹")
+            }
         }
     }
 
@@ -260,9 +299,11 @@ class MainActivity : AppCompatActivity() {
 
         tabLocation = findViewById(R.id.tabLocation)
         tabRoute = findViewById(R.id.tabRoute)
+        tabReplay = findViewById(R.id.tabReplay)
         tabAdvanced = findViewById(R.id.tabAdvanced)
         panelLocation = findViewById(R.id.panelLocation)
         panelRoute = findViewById(R.id.panelRoute)
+        panelReplay = findViewById(R.id.panelReplay)
         panelAdvanced = findViewById(R.id.panelAdvanced)
 
         etLat = findViewById(R.id.etLat)
@@ -291,6 +332,17 @@ class MainActivity : AppCompatActivity() {
         chipRealistic = findViewById(R.id.chipRealistic)
         chipAutoStep = findViewById(R.id.chipAutoStep)
         btnRoutePause = findViewById(R.id.btnRoutePause)
+
+        tvRecStatus = findViewById(R.id.tvRecStatus)
+        tvReplaySummary = findViewById(R.id.tvReplaySummary)
+        cgReplayMode = findViewById(R.id.cgReplayMode)
+        cgReplaySpeed = findViewById(R.id.cgReplaySpeed)
+        cgReplayGoal = findViewById(R.id.cgReplayGoal)
+        btnRecStart = findViewById(R.id.btnRecStart)
+        btnRecStop = findViewById(R.id.btnRecStop)
+        btnReplayStart = findViewById(R.id.btnReplayStart)
+        btnReplayPause = findViewById(R.id.btnReplayPause)
+        btnReplayStop = findViewById(R.id.btnReplayStop)
 
         swJitter = findViewById(R.id.swJitter)
         swStepSync = findViewById(R.id.swStepSync)
@@ -323,8 +375,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.sheetHandleArea).setOnClickListener { setSheetExpanded(!sheetExpanded) }
 
         // HUD 控制
-        btnHudPause.setOnClickListener { RouteService.togglePause(this) }
-        findViewById<View>(R.id.btnHudStop).setOnClickListener { stopRoutePlayback() }
+        btnHudPause.setOnClickListener {
+            if (ReplayService.isRunning) ReplayService.togglePause(this)
+            else RouteService.togglePause(this)
+        }
+        findViewById<View>(R.id.btnHudStop).setOnClickListener {
+            if (ReplayService.isRunning) stopTraceReplay() else stopRoutePlayback()
+        }
 
         // 标签切换
         tabLocation.setOnClickListener {
@@ -336,8 +393,13 @@ class MainActivity : AppCompatActivity() {
             setSheetExpanded(true)
             setMapMode(route = true)
         }
-        tabAdvanced.setOnClickListener {
+        tabReplay.setOnClickListener {
             selectTab(2)
+            setSheetExpanded(true)
+            refreshReplaySummary()
+        }
+        tabAdvanced.setOnClickListener {
+            selectTab(3)
             setSheetExpanded(true)
             refreshDiagnosticsAsync()
         }
@@ -355,7 +417,10 @@ class MainActivity : AppCompatActivity() {
         tvState.setOnClickListener { swEnable.isChecked = !swEnable.isChecked }
         swEnable.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitch) return@setOnCheckedChangeListener
-            if (!checked && RouteService.isRunning) RouteService.stop(this)
+            if (!checked) {
+                if (RouteService.isRunning) RouteService.stop(this)
+                if (ReplayService.isRunning) ReplayService.stop(this)
+            }
             saveLocation(showToast = false)
             refreshHeader()
         }
@@ -413,13 +478,24 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnGpxImport).setOnClickListener { importGpxFromClipboard() }
         findViewById<View>(R.id.btnGpxExport).setOnClickListener { exportGpxToClipboard() }
 
-        // Tab 3: 防线与摇杆
+        // Tab 3: 录制 · 重演
+        btnRecStart.setOnClickListener { startTraceRecording() }
+        btnRecStop.setOnClickListener { stopTraceRecording() }
+        findViewById<View>(R.id.btnTraceLibrary).setOnClickListener { showTraceLibraryDialog() }
+        findViewById<View>(R.id.btnTraceRename).setOnClickListener { promptRenameTrace() }
+        findViewById<View>(R.id.btnTraceDelete).setOnClickListener { promptDeleteTrace() }
+        btnReplayStart.setOnClickListener { startTraceReplay() }
+        btnReplayPause.setOnClickListener {
+            if (ReplayService.isRunning) ReplayService.togglePause(this)
+            else toast("当前未在重演")
+        }
+        btnReplayStop.setOnClickListener { stopTraceReplay() }
+
+        // Tab 4: 防线与摇杆
         swJoystick.setOnCheckedChangeListener { _, checked ->
             if (suppressJoySwitch) return@setOnCheckedChangeListener
             toggleJoystick(checked)
         }
-        findViewById<View>(R.id.btnPresetWechat).setOnClickListener { appendCompatPkg("com.tencent.mm") }
-        findViewById<View>(R.id.btnPresetQq).setOnClickListener { appendCompatPkg("com.tencent.mobileqq") }
         findViewById<View>(R.id.btnSaveAdvanced).setOnClickListener { saveAdvancedSettings() }
     }
 
@@ -433,7 +509,7 @@ class MainActivity : AppCompatActivity() {
         satelliteLayer = !satelliteLayer
         map.setTileSource(if (satelliteLayer) amapSatellite else amapStreet)
         map.invalidate()
-        toast(if (satelliteLayer) "已切换：高德卫星影像（适合对齐操场跑道）" else "已切换：高德标准地图")
+        toast(if (satelliteLayer) "已切换：卫星影像（适合对齐跑道线）" else "已切换：标准地图")
     }
 
     private fun toggleJoystick(enable: Boolean) {
@@ -474,7 +550,7 @@ class MainActivity : AppCompatActivity() {
     private fun runPlaceSearch() {
         val q = etSearch.text.toString().trim()
         if (q.isEmpty()) {
-            toast("请输入地名、高校名或经纬度")
+            toast("请输入地名、地标名或经纬度")
             return
         }
         hideKeyboard()
@@ -483,7 +559,7 @@ class MainActivity : AppCompatActivity() {
             val hits = PlaceSearch.search(q)
             runOnUiThread {
                 if (hits.isEmpty()) {
-                    toast("未找到匹配地点，可尝试更具体的城市/学校名")
+                    toast("未找到匹配地点，可尝试更具体的城市或地标名")
                     return@runOnUiThread
                 }
                 if (hits.size == 1) {
@@ -516,8 +592,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectTab(idx: Int) {
-        val tabs = listOf(tabLocation, tabRoute, tabAdvanced)
-        val panels = listOf(panelLocation, panelRoute, panelAdvanced)
+        val tabs = listOf(tabLocation, tabRoute, tabReplay, tabAdvanced)
+        val panels = listOf(panelLocation, panelRoute, panelReplay, panelAdvanced)
         tabs.forEachIndexed { i, tv ->
             val active = i == idx
             tv.setBackgroundResource(if (active) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
@@ -685,7 +761,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshRouteSummary() {
         if (routePoints.size < 2) {
-            tvRouteSummary.text = "点「一键生成 400m 标准操场」，或在地图点击绘制任意校园路线。"
+            tvRouteSummary.text = "点「一键生成 400m 标准操场」，或在地图点击绘制任意路线。"
             return
         }
         val dist = TrackEngine.totalDistanceMeters(routePoints)
@@ -726,6 +802,7 @@ class MainActivity : AppCompatActivity() {
         val targetM = intent.getDoubleExtra(RouteService.EXTRA_TARGET_M, 0.0)
         val elapsedSec = intent.getIntExtra(RouteService.EXTRA_ELAPSED_SEC, 0)
         val cadence = intent.getIntExtra(RouteService.EXTRA_CADENCE, 0)
+        val replaying = lastActiveWasReplay
 
         if (lat != 0.0 || lon != 0.0) {
             etLat.setText(String.format(Locale.US, "%.6f", lat))
@@ -747,9 +824,11 @@ class MainActivity : AppCompatActivity() {
             val pauseText = if (paused) "继续" else "暂停"
             btnHudPause.text = pauseText
             btnRoutePause.text = pauseText
+            btnReplayPause.text = pauseText
         } else {
             hudRunning.visibility = View.GONE
             btnRoutePause.text = "暂停"
+            btnReplayPause.text = "暂停"
             if (finished) {
                 toast(
                     String.format(
@@ -760,9 +839,380 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            refreshRouteSummary()
+            if (!replaying) refreshRouteSummary()
+            refreshReplaySummary()
         }
         refreshHeader()
+    }
+
+    // ---- 真实轨迹录制 / 重演 ----
+
+    private fun startTraceRecording() {
+        if (TraceRecorder.isRunning) {
+            toast("已在录制中")
+            return
+        }
+        if (ReplayService.isRunning) {
+            ReplayService.stop(this)
+            toast("已停止重演，开始录制")
+        }
+        val need = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            need += Manifest.permission.ACCESS_FINE_LOCATION
+            need += Manifest.permission.ACCESS_COARSE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            need += Manifest.permission.ACTIVITY_RECOGNITION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            need += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (need.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, need.toTypedArray(), REQ_REC)
+            return
+        }
+        launchTraceRecorder()
+    }
+
+    private fun launchTraceRecorder() {
+        val input = EditText(this).apply {
+            hint = "轨迹名称（如 操场示范圈）"
+            setText(TraceRecorder.defaultName())
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("开始录制真实轨迹")
+            .setMessage("录制期间会自动关闭定位伪造，并记录真实 GPS、计步与气压数据。")
+            .setView(input)
+            .setPositiveButton("开始") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { TraceRecorder.defaultName() }
+                TraceRecorder.start(this, name)
+                tvRecStatus.text = "正在启动录制…"
+                // 录制会把伪造总开关压成 0，界面同步显示为关
+                suppressSwitch = true
+                swEnable.isChecked = false
+                suppressSwitch = false
+                refreshHeader()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun stopTraceRecording() {
+        if (!TraceRecorder.isRunning) {
+            toast("当前未在录制")
+            return
+        }
+        TraceRecorder.stop(this)
+    }
+
+    private fun handleRecorderUpdate(intent: Intent) {
+        val running = intent.getBooleanExtra(TraceRecorder.EXTRA_RUNNING, false)
+        val finished = intent.getBooleanExtra(TraceRecorder.EXTRA_FINISHED, false)
+        val msg = intent.getStringExtra(TraceRecorder.EXTRA_MESSAGE)
+        if (running) {
+            val samples = intent.getIntExtra(TraceRecorder.EXTRA_SAMPLES, 0)
+            if (samples == 0) {
+                tvRecStatus.text = msg ?: "录制中… 等待 GPS 定位"
+            } else {
+                val distM = intent.getDoubleExtra(TraceRecorder.EXTRA_DIST_M, 0.0)
+                val elapsedSec = intent.getIntExtra(TraceRecorder.EXTRA_ELAPSED_SEC, 0)
+                val steps = intent.getFloatExtra(TraceRecorder.EXTRA_STEPS, 0f)
+                val alt = intent.getFloatExtra(TraceRecorder.EXTRA_ALT, 0f)
+                val speed = intent.getFloatExtra(TraceRecorder.EXTRA_SPEED, 0f)
+                val pressure = intent.getFloatExtra(TraceRecorder.EXTRA_PRESSURE, -1f)
+                tvRecStatus.text = String.format(
+                    Locale.US,
+                    "录制中 · %s · %.2f km\n%d 步 · %d 点 · 海拔 %.1f m\n速度 %.1f m/s · 气压 %s",
+                    TrackEngine.formatDuration(elapsedSec),
+                    distM / 1000.0,
+                    steps.toInt(),
+                    samples,
+                    alt,
+                    speed,
+                    if (pressure > 0f) String.format(Locale.US, "%.1f hPa", pressure) else "无",
+                )
+            }
+        } else {
+            if (msg != null) {
+                tvRecStatus.text = msg
+                toast(msg)
+            }
+            if (finished) {
+                intent.getStringExtra(TraceRecorder.EXTRA_TRACE_ID)?.let { id ->
+                    val trace = TraceStore.load(this, id)
+                    if (trace != null) {
+                        selectedTraceId = trace.id
+                        selectedTraceName = trace.name
+                    }
+                }
+            }
+            // 录制期间伪造总开关被强制关闭，结束后按实际生效状态回填开关
+            val eff = Prefs.readEffective(this)
+            suppressSwitch = true
+            swEnable.isChecked = eff.enabled
+            suppressSwitch = false
+            refreshReplaySummary()
+        }
+        refreshHeader()
+    }
+
+    private fun showTraceLibraryDialog() {
+        val list = TraceStore.list(this)
+        if (list.isEmpty()) {
+            toast("轨迹库为空，先实地跑一圈并点「开始录制」")
+            return
+        }
+        val labels = list.map { m ->
+            String.format(
+                Locale.US,
+                "%s\n%.2f km · %s · %d 点 · %d 步%s",
+                m.name,
+                m.distanceM / 1000.0,
+                TrackEngine.formatDuration((m.durationMs / 1000L).toInt()),
+                m.sampleCount,
+                m.stepCount.toInt(),
+                if (m.hasPressure) " · 含气压" else "",
+            )
+        }.toMutableList()
+        val exportRow = labels.size
+        labels.add("导出当前选中轨迹的 GPX 到剪贴板")
+        AlertDialog.Builder(this)
+            .setTitle("轨迹库")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == exportRow) {
+                    exportSelectedTraceGpx()
+                    return@setItems
+                }
+                val m = list[which]
+                selectedTraceId = m.id
+                selectedTraceName = m.name
+                refreshReplaySummary()
+                previewTraceOnMap(m.id)
+                toast("已选择「${m.name}」")
+            }
+            .setNeutralButton("导入 GPX") { _, _ -> importTraceFromClipboard() }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun exportSelectedTraceGpx() {
+        val id = selectedTraceId
+        if (id == null) {
+            toast("请先选择一条轨迹")
+            return
+        }
+        val trace = TraceStore.load(this, id)
+        if (trace == null) {
+            toast("轨迹读取失败")
+            return
+        }
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("locationmask Trace", TraceStore.toGpx(trace)))
+        toast("已复制 GPX（${trace.samples.size} 个采样点）到剪贴板")
+    }
+
+    private fun previewTraceOnMap(id: String) {
+        val trace = TraceStore.load(this, id) ?: return
+        val pts = trace.samples.map { GpxCodec.Waypoint(it.lat, it.lon) }
+        if (pts.size < 2) return
+        routePoints.clear()
+        routePoints.addAll(pts)
+        llTrackTuner.visibility = View.GONE
+        redrawRouteOverlay(showAllMarkers = false)
+        dropMarker(pts.first().lat, pts.first().lon, pan = true)
+    }
+
+    private fun importTraceFromClipboard() {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.text?.toString() ?: ""
+        if (text.isBlank()) {
+            toast("请先复制 GPX 文本到剪贴板")
+            return
+        }
+        val trace = TraceStore.fromGpx(text, "导入轨迹 " + TraceRecorder.defaultName().removePrefix("示范轨迹 "))
+        if (trace == null) {
+            toast("剪贴板中未解析到有效 GPX 轨迹（至少 2 个点）")
+            return
+        }
+        val saved = TraceStore.save(this, trace.name, trace.samples, trace.id)
+        if (saved == null) {
+            toast("保存导入轨迹失败")
+            return
+        }
+        selectedTraceId = saved.id
+        selectedTraceName = saved.name
+        refreshReplaySummary()
+        previewTraceOnMap(saved.id)
+        toast("已导入「${saved.name}」（无计步与气压数据，重演时步频按速度合成）")
+    }
+
+    private fun promptRenameTrace() {
+        val id = selectedTraceId
+        if (id == null) {
+            toast("请先在轨迹库中选择一条轨迹")
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "新的轨迹名称"
+            setText(selectedTraceName)
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("重命名轨迹")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) {
+                    toast("名称不能为空")
+                    return@setPositiveButton
+                }
+                if (TraceStore.rename(this, id, name)) {
+                    selectedTraceName = name
+                    refreshReplaySummary()
+                    toast("已重命名为「$name」")
+                } else {
+                    toast("重命名失败")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun promptDeleteTrace() {
+        val id = selectedTraceId
+        if (id == null) {
+            toast("请先在轨迹库中选择一条轨迹")
+            return
+        }
+        if (ReplayService.isRunning) {
+            toast("正在重演该轨迹，请先停止")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("删除轨迹")
+            .setMessage("确定删除「$selectedTraceName」？删除后不可恢复。")
+            .setPositiveButton("删除") { _, _ ->
+                if (TraceStore.delete(this, id)) {
+                    selectedTraceId = null
+                    selectedTraceName = ""
+                    refreshReplaySummary()
+                    toast("已删除")
+                } else {
+                    toast("删除失败")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun selectedReplayMode(): Int = when (cgReplayMode.checkedChipId) {
+        R.id.chipReplayOnce -> ReplayService.MODE_ONCE
+        R.id.chipReplayPingPong -> ReplayService.MODE_PINGPONG
+        else -> ReplayService.MODE_LOOP
+    }
+
+    private fun selectedReplayScale(): Float = when (cgReplaySpeed.checkedChipId) {
+        R.id.chipRs125 -> 1.25f
+        R.id.chipRs15 -> 1.5f
+        R.id.chipRs20 -> 2.0f
+        else -> 1.0f
+    }
+
+    private fun selectedReplayGoalKm(): Float = when (cgReplayGoal.checkedChipId) {
+        R.id.chipRGoal15 -> 1.5f
+        R.id.chipRGoal20 -> 2.0f
+        R.id.chipRGoal30 -> 3.0f
+        else -> 0f
+    }
+
+    private fun refreshReplaySummary() {
+        val id = selectedTraceId
+        if (id == null) {
+            tvReplaySummary.text = "当前轨迹：未选择（点「轨迹库」挑选）"
+            return
+        }
+        val trace = TraceStore.load(this, id)
+        if (trace == null) {
+            selectedTraceId = null
+            selectedTraceName = ""
+            tvReplaySummary.text = "当前轨迹：未选择（点「轨迹库」挑选）"
+            return
+        }
+        val modeLabel = when (selectedReplayMode()) {
+            ReplayService.MODE_ONCE -> "单次"
+            ReplayService.MODE_PINGPONG -> "往返"
+            else -> "循环"
+        }
+        val scale = selectedReplayScale()
+        val goalKm = selectedReplayGoalKm()
+        val goalLabel = if (goalKm > 0f) String.format(Locale.US, "目标 %.1f km", goalKm) else "不限里程"
+        tvReplaySummary.text = String.format(
+            Locale.US,
+            "当前轨迹：%s\n%.2f km · 用时 %s · %d 点\n%d 步 · 平均步频 %d spm · %s\n模式 %s · 倍速 %.2f× · %s",
+            trace.name,
+            trace.distanceM / 1000.0,
+            TrackEngine.formatDuration((trace.durationMs / 1000L).toInt()),
+            trace.samples.size,
+            trace.stepCount.toInt(),
+            trace.avgCadence,
+            if (trace.hasPressure) "含气压" else "无气压（按海拔换算）",
+            modeLabel,
+            scale,
+            goalLabel,
+        )
+    }
+
+    private fun startTraceReplay() {
+        val id = selectedTraceId
+        if (id == null) {
+            toast("请先在轨迹库中选择一条轨迹")
+            return
+        }
+        if (TraceRecorder.isRunning) {
+            toast("正在录制中，请先停止录制")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        lastActiveWasReplay = true
+        suppressSwitch = true
+        swEnable.isChecked = true
+        suppressSwitch = false
+        ReplayService.start(
+            ctx = this,
+            traceId = id,
+            mode = selectedReplayMode(),
+            scale = selectedReplayScale(),
+            targetKm = selectedReplayGoalKm(),
+        )
+        refreshHeader()
+        toast("重演已启动：按录制数据原样回放")
+    }
+
+    private fun stopTraceReplay() {
+        if (!ReplayService.isRunning) {
+            toast("当前未在重演")
+            return
+        }
+        ReplayService.stop(this)
+        hudRunning.visibility = View.GONE
+        btnReplayPause.text = "暂停"
+        refreshHeader()
+        toast("已停止重演")
     }
 
     // ---- 路线启动 / 停止 / 路线库 ----
@@ -772,6 +1222,7 @@ class MainActivity : AppCompatActivity() {
             toast("请先点击「一键生成 400m 标准操场」，或在地图点选至少 2 个航点")
             return
         }
+        if (ReplayService.isRunning) ReplayService.stop(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -795,6 +1246,7 @@ class MainActivity : AppCompatActivity() {
         swEnable.isChecked = true
         suppressSwitch = false
 
+        lastActiveWasReplay = false
         RouteService.start(
             ctx = this,
             points = routePoints.toList(),
@@ -807,7 +1259,7 @@ class MainActivity : AppCompatActivity() {
             realisticPace = realistic,
         )
         refreshHeader()
-        toast("校园跑 / 路线模拟已启动")
+        toast("路线模拟已启动")
     }
 
     private fun stopRoutePlayback() {
@@ -934,7 +1386,7 @@ class MainActivity : AppCompatActivity() {
         }
         val gpx = GpxCodec.export(routePoints)
         val cm = getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText("LocSpoof GPX", gpx))
+        cm?.setPrimaryClip(ClipData.newPlainText("locationmask GPX", gpx))
         toast("已复制 GPX（${routePoints.size} 个航点）到剪贴板")
     }
 
@@ -979,19 +1431,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshHeader() {
         val runningRoute = RouteService.isRunning
-        val paused = RouteService.isPaused
-        val on = swEnable.isChecked || runningRoute
-        tvState.text = getString(
-            when {
-                runningRoute && paused -> R.string.state_paused
-                runningRoute -> R.string.state_route
-                on -> R.string.state_on
-                else -> R.string.state_off
-            }
-        )
-        tvState.setBackgroundResource(if (on) R.drawable.bg_pill_on else R.drawable.bg_pill_off)
+        val runningReplay = ReplayService.isRunning
+        val recording = TraceRecorder.isRunning
+        val paused = RouteService.isPaused || ReplayService.isPaused
+        val on = swEnable.isChecked || runningRoute || runningReplay
+        tvState.text = when {
+            recording -> "录制真实轨迹中"
+            paused -> getString(R.string.state_paused)
+            runningReplay -> "轨迹重演中"
+            runningRoute -> getString(R.string.state_route)
+            on -> getString(R.string.state_on)
+            else -> getString(R.string.state_off)
+        }
+        tvState.setBackgroundResource(if (on || recording) R.drawable.bg_pill_on else R.drawable.bg_pill_off)
         tvState.setTextColor(
-            ContextCompat.getColor(this, if (on) R.color.success else R.color.pill_off_text)
+            ContextCompat.getColor(this, if (on || recording) R.color.success else R.color.pill_off_text)
         )
         tvCoordSummary.text = "${etLat.text}, ${etLon.text}"
     }
@@ -1061,6 +1515,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreReal() {
         if (RouteService.isRunning) RouteService.stop(this)
+        if (ReplayService.isRunning) ReplayService.stop(this)
+        if (TraceRecorder.isRunning) TraceRecorder.stop(this)
         if (JoystickService.isRunning) JoystickService.stop(this)
         syncJoystickSwitchUi()
 
@@ -1168,13 +1624,6 @@ class MainActivity : AppCompatActivity() {
 
     // ---- 高级策略与诊断 ----
 
-    private fun appendCompatPkg(pkg: String) {
-        val cur = etCompatPkgs.text.toString()
-            .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-        if (pkg !in cur) cur.add(pkg)
-        etCompatPkgs.setText(cur.joinToString(","))
-    }
-
     private fun saveAdvancedSettings() {
         val wifiMode = when (rgWifiMode.checkedRadioButtonId) {
             R.id.rbWifiSynthetic -> Prefs.WIFI_MODE_SYNTHETIC
@@ -1209,13 +1658,14 @@ class MainActivity : AppCompatActivity() {
                 else -> "严格屏蔽"
             }
             val report = buildString {
-                appendLine("版本      : LocSpoof v0.4.0 (API 28+ · 纯 App 架构)")
+                appendLine("版本      : locationmask v0.5.0 (API 28+ · 纯 App 架构)")
                 appendLine("Root 授权 : ${if (hasRoot) "✓ 可用" else "✗ 未授权或不可用"}")
-                appendLine("Xposed框架: ${if (hasLspd) "✓ 已检测到 LSPosed / Vector" else "未在 /data/adb 检测到（VMOS 内置框架可忽略）"}")
+                appendLine("Xposed框架: ${if (hasLspd) "✓ 已检测到 LSPosed / Vector" else "未在 /data/adb 检测到（第三方移植环境内置框架可忽略）"}")
                 appendLine("生效状态  : ${if (eff.enabled) "开" else "关"}  |  WiFi策略: $wifiLabel")
                 appendLine("当前坐标  : ${if (eff.lat != null && eff.lon != null) String.format(Locale.US, "%.6f, %.6f", eff.lat, eff.lon) else "未写入"}")
                 appendLine("兼容白名单: ${eff.compatPkgs.ifBlank { "（空）" }}")
                 appendLine("拟真/步频 : 漂移=${if (eff.jitter) "开" else "关"}  步频=${if (eff.stepSync) "开" else "关"}  自隐藏=${if (eff.hideSelf) "开" else "关"}")
+                appendLine("轨迹库    : ${TraceStore.list(this@MainActivity).size} 条")
                 append("作用域提醒: 仅勾选目标 App + com.air.locspoof，切勿勾选系统框架")
             }
             runOnUiThread { tvStatus.text = report }

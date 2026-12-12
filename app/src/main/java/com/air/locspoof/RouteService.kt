@@ -19,7 +19,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 校园跑 & 连续路线模拟前台服务。
+ * 连续路线模拟前台服务。
  *
  * 能力亮点：
  * - 单一持久化 `su` 会话写入 `Settings.Secure`（全程无 Magisk 提示刷屏）；
@@ -30,7 +30,7 @@ import kotlin.random.Random
 class RouteService : Service() {
 
     companion object {
-        private const val TAG = "LocSpoof/Route"
+        private const val TAG = "locationmask/Route"
         private const val CHANNEL_ID = "locspoof_route"
         private const val NOTIF_ID = 2026
 
@@ -179,7 +179,7 @@ class RouteService : Service() {
         isRunning = true
         val t = Thread(
             { runLoop(points, baseSpeed, acc, alt, mode, targetKm, realistic) },
-            "LocSpoofRoute",
+            "locationmaskRoute",
         )
         worker = t
         t.start()
@@ -556,7 +556,7 @@ class RouteService : Service() {
             val nm = getSystemService(NotificationManager::class.java) ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "校园跑 / 路线模拟", NotificationManager.IMPORTANCE_LOW)
+                    NotificationChannel(CHANNEL_ID, "路线模拟", NotificationManager.IMPORTANCE_LOW)
                 )
             }
         }
@@ -582,7 +582,7 @@ class RouteService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_pin)
-            .setContentTitle(if (paused) "LocSpoof 模拟已暂停" else "LocSpoof 校园跑 / 路线模拟中")
+            .setContentTitle(if (paused) "locationmask 模拟已暂停" else "locationmask 路线模拟中")
             .setContentText(content)
             .setOngoing(true)
             .setContentIntent(openPi)

@@ -34,9 +34,9 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * 跨 App 悬浮虚拟摇杆服务（参考 GoGoGo 影梭交互）。
+ * 跨 App 悬浮虚拟摇杆服务。
  *
- * 允许用户在打开目标地图/打卡 App 的同时，直接拖动摇杆微调位置或步行/跑步移动：
+ * 允许用户在打开目标 App 的同时，直接拖动摇杆微调位置或步行/跑步移动：
  * - 顶部控制条可自由拖拽悬浮窗位置、一键切换速度档位（步 1.5 / 跑 3.0 / 快 8.0 m/s）与关闭；
  * - 复用单一持久化 `su` 会话写入 `Settings.Secure`，无 root 授权提示刷屏；
  * - 松开摇杆自动将速度归零。
@@ -299,7 +299,7 @@ class JoystickService : Service() {
                 runCatching { suWriter?.close() }
                 runCatching { suProc?.destroy() }
             }
-        }, "LocSpoofJoystick")
+        }, "locationmaskJoystick")
         writerThread = t
         t.start()
     }
@@ -338,7 +338,7 @@ class JoystickService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_pin)
-            .setContentTitle("LocSpoof 悬浮摇杆已开启")
+            .setContentTitle("locationmask 悬浮摇杆已开启")
             .setContentText("拖动屏幕摇杆即可实时微调或移动定位")
             .setOngoing(true)
             .setContentIntent(openPi)

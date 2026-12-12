@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         maven("https://api.xposed.info/")
     }
 }
-rootProject.name = "LocSpoof"
+rootProject.name = "locationmask"
 include(":app")

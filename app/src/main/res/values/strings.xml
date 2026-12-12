@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LocSpoof</string>
+    <string name="app_name">locationmask</string>
     <string name="state_off">已停用</string>
     <string name="state_on">定位生效中</string>
     <string name="state_route">跑步模拟中</string>
     <string name="state_paused">已暂停</string>
-    <string name="hint_search">搜索地点、高校或粘贴坐标…</string>
+    <string name="hint_search">搜索地点、地标或粘贴坐标…</string>
     <string name="hint_lat">纬度</string>
     <string name="hint_lon">经度</string>
     <string name="hint_acc">精度 m</string>
     <string name="hint_speed">速度 m/s</string>
     <string name="hint_alt">海拔 m</string>
     <string name="tab_location">定位</string>
-    <string name="tab_route">校园跑 · 路线</string>
+    <string name="tab_route">路线 · 运动</string>
+    <string name="tab_replay">录制 · 重演</string>
     <string name="tab_advanced">策略 · 诊断</string>
     <string name="btn_save">应用位置</string>
     <string name="btn_verify">验证</string>

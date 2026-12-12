@@ -56,6 +56,15 @@ object Prefs {
     /** 对作用域内目标 App 隐藏本模块包名（1=开，默认开；0=关）。 */
     const val K_HIDE_SELF = "locspoof_hide_self"
 
+    /** 真实轨迹重演中（1=重演，0=否）。重演期间关闭额外随机漂移，传感器按录制数据投递。 */
+    const val K_REPLAY = "locspoof_replay"
+
+    /** 重演时写入的录制累计步数（-1 = 该轨迹无计步数据，回退合成步频）。 */
+    const val K_REPLAY_STEP = "locspoof_replay_step"
+
+    /** 重演时写入的录制气压 hPa（-1 = 该轨迹无气压数据，回退按海拔换算）。 */
+    const val K_REPLAY_PRESSURE = "locspoof_replay_pressure"
+
     fun write(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     /** 读取当前在 Settings.Secure 中实际生效的配置。 */

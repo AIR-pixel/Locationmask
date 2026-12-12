@@ -202,7 +202,7 @@
                 android:src="@drawable/ic_expand" />
         </LinearLayout>
 
-        <!-- 跑步实时遥测 HUD（仅在路线/校园跑运行时显示） -->
+        <!-- 跑步实时遥测 HUD（仅在路线模拟运行时显示） -->
         <LinearLayout
             android:id="@+id/hudRunning"
             android:layout_width="match_parent"
@@ -401,10 +401,22 @@
                 android:layout_width="0dp"
                 android:layout_height="34dp"
                 android:layout_marginStart="6dp"
-                android:layout_weight="1.2"
+                android:layout_weight="1.1"
                 android:background="@drawable/bg_tab_idle"
                 android:gravity="center"
                 android:text="@string/tab_route"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tabReplay"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1.1"
+                android:background="@drawable/bg_tab_idle"
+                android:gravity="center"
+                android:text="@string/tab_replay"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -413,7 +425,7 @@
                 android:layout_width="0dp"
                 android:layout_height="34dp"
                 android:layout_marginStart="6dp"
-                android:layout_weight="1.1"
+                android:layout_weight="1.0"
                 android:background="@drawable/bg_tab_idle"
                 android:gravity="center"
                 android:text="@string/tab_advanced"
@@ -720,7 +732,7 @@
                     </HorizontalScrollView>
                 </LinearLayout>
 
-                <!-- ========== Tab 2: 校园跑 · 路线模拟 ========== -->
+                <!-- ========== Tab 2: 路线 · 运动 ========== -->
                 <LinearLayout
                     android:id="@+id/panelRoute"
                     android:layout_width="match_parent"
@@ -839,7 +851,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:paddingTop="6dp"
-                        android:text="点「一键生成 400m 标准操场」，或在地图点击绘制任意校园路线。"
+                        android:text="点「一键生成 400m 标准操场」，或在地图点选至少 2 个航点连成路线。"
                         android:textColor="@color/text_muted"
                         android:textSize="11sp" />
 
@@ -993,7 +1005,7 @@
                                     android:gravity="center"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
-                                    android:text="校跑 5'00&quot;"
+                                    android:text="跑步 5'00&quot;"
                                     android:textColor="@color/accent_text"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
@@ -1194,6 +1206,290 @@
                     </HorizontalScrollView>
                 </LinearLayout>
 
+                <!-- ========== 录制 · 重演 ========== -->
+                <LinearLayout
+                    android:id="@+id/panelReplay"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvReplayHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="先实地跑一圈，录下真实 GPS 轨迹、计步与气压数据，之后按原样重演。"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRecStart"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1.3"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="开始录制"
+                            android:textSize="13sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRecStop"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="停止并保存"
+                            android:textSize="12sp"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvRecStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:fontFamily="monospace"
+                        android:padding="10dp"
+                        android:text="未在录制"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTraceLibrary"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="轨迹库"
+                            android:textSize="12sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTraceRename"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="重命名"
+                            android:textSize="12sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTraceDelete"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="删除"
+                            android:textSize="12sp"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvReplaySummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="当前轨迹：未选择（点「轨迹库」挑选）"
+                        android:textColor="@color/text_primary"
+                        android:textSize="11sp" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/cgReplayMode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipReplayOnce"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="单次"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipReplayLoop"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:checked="true"
+                            android:text="循环"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipReplayPingPong"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="往返"
+                            android:textSize="11sp" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/cgReplaySpeed"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRs10"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:checked="true"
+                            android:text="1.0×"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRs125"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="1.25×"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRs15"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="1.5×"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRs20"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="2.0×"
+                            android:textSize="11sp" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/cgReplayGoal"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRGoal0"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:checked="true"
+                            android:text="不限里程"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRGoal15"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="1.5 km"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRGoal20"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="2.0 km"
+                            android:textSize="11sp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipRGoal30"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:text="3.0 km"
+                            android:textSize="11sp" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnReplayStart"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1.5"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="开始重演"
+                            android:textSize="13sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnReplayPause"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="0.9"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="暂停"
+                            android:textSize="12sp"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnReplayStop"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="0.9"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="停止"
+                            android:textColor="@color/danger"
+                            android:textSize="12sp"
+                            app:backgroundTint="@color/danger_soft"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- ========== Tab 3: 防线策略与诊断 ========== -->
                 <LinearLayout
                     android:id="@+id/panelAdvanced"
@@ -1303,7 +1599,7 @@
                             android:layout_height="36dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_card"
-                            android:hint="按包名兼容白名单，如 com.tencent.mm"
+                            android:hint="按包名兼容白名单，逗号分隔，如 com.example.app"
                             android:importantForAutofill="no"
                             android:inputType="textNoSuggestions"
                             android:paddingStart="10dp"
@@ -1318,31 +1614,6 @@
                             android:layout_marginTop="8dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/btnPresetWechat"
-                                android:layout_width="wrap_content"
-                                android:layout_height="30dp"
-                                android:background="@drawable/bg_card"
-                                android:gravity="center"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:text="+ 微信"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp" />
-
-                            <TextView
-                                android:id="@+id/btnPresetQq"
-                                android:layout_width="wrap_content"
-                                android:layout_height="30dp"
-                                android:layout_marginStart="6dp"
-                                android:background="@drawable/bg_card"
-                                android:gravity="center"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:text="+ QQ"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp" />
 
                             <View
                                 android:layout_width="0dp"
