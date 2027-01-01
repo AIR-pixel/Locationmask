@@ -19,3 +19,5 @@ __pycache__/
 # 大体二进制不进仓库，走 Release 或共享目录
 *.apk
 /dist/
+*.keystore
+gnssguard/build/

@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "locationmask"
-include(":app")
+include(":app", ":gnssguard")

@@ -4,7 +4,9 @@ Android Xposed 模块。在目标 App 的进程内改写定位与传感器输出
 
 适用于位置签到、运动打卡等需要位置与运动数据的场景，以及定位 / 运动类应用的开发调试。
 
-模块只在目标 App 进程内 Hook，不挂 `system_server`，所以改坐标、换策略、恢复真实定位都在 1 秒内生效，不需要重启手机或强杀目标 App。
+主模块只在目标 App 进程内 Hook，不挂 `system_server`，所以改坐标、换策略、恢复真实定位都在 1 秒内生效，不需要重启手机或强杀目标 App。
+
+配套独立模块 [GnssCrashGuard](gnssguard/README.md) 专门守护 `system_server` 的 GNSS 统计方法：在部分 ROM 遇到原生 GNSS 越界软重启时兜底，也方便需要开启系统层 `Location` 注入的设备安全使用「系统框架」作用域。
 
 ## 功能
 
@@ -29,9 +31,30 @@ Android Xposed 模块。在目标 App 的进程内改写定位与传感器输出
 
 1. 从 [Releases](https://github.com/AIR-pixel/Locationmask/releases/latest) 下载 `locationmask-v0.5.0.apk` 并安装。
 2. 在 LSPosed / Vector 管理器中启用模块。
-3. 作用域勾选**目标 App** 和 **`com.air.locspoof`**（后者用于界面内自检）。不要勾选「系统框架 / Android 系统」。
+3. 作用域勾选**目标 App** 和 **`com.air.locspoof`**（后者用于界面内自检）。主模块默认无需勾选「系统框架 / Android 系统」。
 4. 强行停止目标 App，让它重新加载 Hook。
 5. 打开 locationmask，授予 Root 权限与定位权限。
+
+### 配套模块：GnssCrashGuard
+
+部分 ROM（实测 HyperOS 4 / Android 17，`renoir` 机型）存在**高通 GNSS HAL 原生缺陷**：底层向 `system_server` 上报空卫星/空载波数组，`GnssMetrics.logCn0L5` 调 `GnssStatus.getCarrierFrequencyHz(0)` 抛出 `ArrayIndexOutOfBoundsException: length=0; index=0`，直接崩掉 `system_server` 引发整机软重启（内核 `uptime` 不归零，崩溃栈在 `/data/system/dropbox/system_server_crash@*`）。
+
+**这是 ROM / HAL 自身的问题，不是定位模块引起的**——实测在定位模块未挂 `system_server`（`system` 作用域已移除）的情况下依然复现同栈崩溃。App 内 Hook 管不到 `system_server` 里的这条统计路径，为此提供了独立的守护模块 [GnssCrashGuard](gnssguard/README.md)：
+
+- 包名 `com.air.gnssguard`，只作用于**系统框架（`system`）**，不修改任何定位数据。
+- 钩住 `GnssMetrics.logCn0`、`GnssMetrics.logCn0L5`、`GnssLocationProvider.handleReportSvStatus` 三个 `void` 方法：正常调用原方法原样返回，发生越界等异常时吞掉异常并返回 `null`，不让它崩掉 `system_server`。
+- 安装后在 LSPosed 启用 `GnssCrashGuard`、只勾「系统框架」并重启；日志确认（在 `modules_*.log` 中，非 logcat）：
+
+```bash
+adb shell "su -c 'grep -h GnssCrashGuard $(ls -t /data/adb/lspd/log/modules_*.log | head -1)'"
+# 期望输出：[GnssCrashGuard] hooks installed count=3 pkg=android
+```
+
+**「系统框架」作用域怎么选：**
+- 使用仓库默认的 locationmask v0.5.0：代码层跳过 `system_server`，无需勾选「系统框架」；但若手机本身有上述 ROM 原生 GNSS 越界软重启，仍建议单装 `GnssCrashGuard` 保护系统。
+- 使用带 `SystemHooks` 的定位模块构建（会在 `system_server` 注入 `Location.writeToParcel` / `getLastLocation`）：可以勾选 `system` 获得系统层定位注入，但**务必同时安装并启用 `GnssCrashGuard`**，否则原生 GNSS 越界仍可能软重启。
+
+下载地址：[GnssCrashGuard v1.0 发布页](https://github.com/AIR-pixel/Locationmask/releases/tag/gnssguard-v1.0)（直接下载 `GnssCrashGuard-v1.0.apk`）。详细原理、构建与回滚见 [gnssguard/README.md](gnssguard/README.md)。
 
 ## 使用
 
@@ -139,6 +162,12 @@ gradle :app:assembleDebug --no-daemon
 
 产物在 `app/build/outputs/apk/debug/app-debug.apk`。
 
+配套模块 `GnssCrashGuard` 已注册为 `:gnssguard` 子模块，也支持无需 Gradle 的独立构建（JDK + Android SDK build-tools 即可，产出纯 v2 签名包）：
+
+```bash
+python gnssguard/build.py --keystore your.keystore --storepass 密码 --keypass 密码
+```
+
 ## 目录结构
 
 ```text
@@ -160,15 +189,17 @@ app/src/main/java/com/air/locspoof/
 ├── PlaceSearch.kt     地名搜索
 ├── CoordTransform.kt  WGS-84 / GCJ-02 / BD-09 换算
 └── GpxCodec.kt        路线 GPX 导入导出
+gnssguard/             配套独立模块 GnssCrashGuard（com.air.gnssguard，system_server GNSS 防崩）
+tools/                 救砖与调试脚本（fastboot-rescue.bat、99-mark-boot-ok.sh 防槽位重试耗尽等）
 docs/                  架构、机制调研、排障手册
-tools/                 救砖与调试脚本
 ```
 
 ## 文档
 
+- [gnssguard/README.md](gnssguard/README.md) — GnssCrashGuard 模块原理、安装、验证与独立构建
 - [docs/architecture.md](docs/architecture.md) — 架构与实现原理、配置通道、录制重演的数据模型
 - [docs/platform-research.md](docs/platform-research.md) — 定位校验机制的通用调研与能力边界
-- [docs/troubleshooting.md](docs/troubleshooting.md) — 各平台部署差异、常见失败对照、救砖
+- [docs/troubleshooting.md](docs/troubleshooting.md) — 各平台部署差异、HyperOS / Android 17 ZN 与 LSPosed 2.x 排障、GNSS 防崩、A/B 槽位防掉 fastboot 与救砖
 
 ## 说明
 

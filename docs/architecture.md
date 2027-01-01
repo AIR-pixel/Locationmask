@@ -16,15 +16,28 @@ L4  GNSS HAL          android.hardware.gnss@* (厂商 .so)
 L5  驱动 / 基带芯片
 ```
 
-早期设计曾将模块挂进 `system_server` 并 Hook `Location.writeToParcel(Parcel, int)` 做全局替换。但在 Android 14–17（尤其部分定制系统与新版本 ART）实测中，这条路线存在两个致命问题：
+早期设计曾将模块挂进 `system_server` 并 Hook `Location.writeToParcel(Parcel, int)` 做全局替换。系统层注入在工程上有两个现实问题：
 
-1. **高危稳定性风险**：`writeToParcel` 是系统超高频序列化路径，在其中改写共享 `Location` 字段或 `GnssStatus` 元数据极易触发系统服务异常（例如实测中 `GnssMetrics.logCn0L5` 访问空载波频率数组抛出 `ArrayIndexOutOfBoundsException`）。一旦 `system_server` 崩溃触发 `init` 软重启，在 Android 17 上极易撞上 Zygote `FileDescriptorTable::Create` 对 FIFO FD 的严格校验并直接 `JNI FatalError`，演变为反复重启直至耗尽 A/B 槽位重试计数掉进 fastboot。
+1. **任何异常都会被放大为整机软重启**：`system_server` 主线程未捕获异常会触发 `init` 软重启（内核 uptime 不归零），在部分 Android 17 机型上一旦反复软重启耗尽 A/B 槽位重试计数还会掉进 fastboot；超高频的 `writeToParcel` 路径上改写共享对象也会放大并发与兼容风险。
 2. **根本挡不住 App 侧自研定位**：主流第三方定位 SDK 的 WiFi 指纹与基站反查压根不走 `LocationManager`，而 Android 11+ 的 `WifiServiceImpl` 属于独立 APEX classloader，在 `system_server` 中摸不到 —— 无论如何都必须注入目标 App 进程。
 
-因此，locationmask 确立为 **纯 App 进程内架构**：
+因此，locationmask 0.5.0 主模块确立为 **纯 App 进程内架构**：
 
-- `MainHook.kt` 在入口处**硬性拒绝**注入 `android` / `system` / `com.android.phone` / `system_server`，即使旧版升级残留了 LSPosed 作用域记录也不会引发系统崩溃；
+- `MainHook.kt` 在入口处**硬性拒绝**注入 `android` / `system` / `com.android.phone` / `system_server`，即使旧版升级残留了 LSPosed 作用域记录也不会挂进系统进程；
 - 全部 Hook 目标均为 boot classpath 上的 Android Framework 系统类，因此**天然免疫主流 DEX 加固壳**（在壳解密业务 DEX 之前系统类已完全可见）。
+
+### 归因更正：`GnssMetrics.logCn0L5` 越界不是 `writeToParcel` Hook 引起的
+
+早期文档把实测中的 `java.lang.ArrayIndexOutOfBoundsException: length=0; index=0`（`GnssStatus.getCarrierFrequencyHz` → `GnssMetrics.logCn0L5` → `GnssMetrics.logCn0` ← `GnssLocationProvider.handleReportSvStatus`）归咎于定位模块挂 `system_server`。后续在 HyperOS 4 / Android 17（`renoir`）上做了两件事，推翻了这一归因：
+
+1. 反汇编 ROM 的 `services.jar`：`logCn0` / `logCn0L5` 直接调用 `GnssStatus.getCarrierFrequencyHz(int)` 读取卫星载波频率数组，中间不经过 `writeToParcel`。
+2. 对照实验：把定位模块的 `system` 作用域从 LSPosed 配置库中**完全移除**、确认 `system_server` 内无任何定位钩子后，dropbox 依然生成了新的同栈崩溃文件 `system_server_crash@*.txt`。
+
+结论：**这是 ROM / 高通 GNSS HAL 下发的载波频率数组为空导致的原生缺陷**，App 进程内 Hook 管不到它，`afterHookedMethod` 也拦不住原方法内部先抛出的异常（必须先捕获原方法执行）。
+
+为此仓库提供了独立的系统层守护模块 **[`gnssguard/`（GnssCrashGuard）](../gnssguard/README.md)**（`com.air.gnssguard`）：只挂 `system` 作用域，钩住上述三个返回 `void` 的统计入口，在 `beforeHookedMethod` 中调用 `XposedBridge.invokeOriginalMethod` 包裹 `try/catch`，命中异常时吞掉并 `param.setResult(null)` 返回。装上它之后：
+- 即使不开定位模块的 `system` 作用域，也能防住 ROM 自身的 GNSS 越界软重启；
+- 若使用带 `SystemHooks`（`Location.writeToParcel` / `getLastLocation`）的定位模块构建并开启 `system` 作用域，系统层定位注入可与 `GnssCrashGuard` 安全共存。
 
 ---
 
