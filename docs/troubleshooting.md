@@ -185,6 +185,9 @@ adb shell "su -c 'cat /data/adb/noksu/boot-ok.log 2>/dev/null || cat /data/adb/b
 - **logcat 会被清空**：部分 ZN 配置下 `auditpatch` 钩子会触发 logd 重启（日志见 `Logd maybe crashed`），logcat 缓冲区丢失，造成「模块没执行」的假象。
 - **HyperOS `system_server` 多次回调**：同一进程内 LSPosed 会依次以 `android`、`com.android.providers.settings`、`com.android.server.telecom` 包名回调 `handleLoadPackage`，写钩子时要用 `static boolean` 做同进程防重复安装。
 - **别乱开 `lspctl` 开发者模式**：`lspctl module/scope/hook-debug` 等子命令不仅要开管理器「设置 → 调试 → 开发者模式」，还有严格的「ADB root shell」来源鉴权——实测即便临时 `resetprop ro.secure 0 / ro.debuggable 1` 拿到 `uid=0` 也返回 `AUTH_DENIED`。普通状态查询 `lspctl --json status` 不需要开发者模式，查完保持开发者模式关闭、`ro.secure=1`、`ro.debuggable=0`。
+- **HyperOS GNSS 越界有两个调用栈（装 GnssCrashGuard v1.1+）**：
+  - AOSP 栈：`GnssMetrics.logCn0L5` ← `logCn0` ← `GnssLocationProvider.handleReportSvStatus`（在 `services.jar`）。
+  - 小米 DFS 栈：`GnssDfsManagerImpl.handleSvStatus` ← `$2.handleMessage`（在 **`/system_ext/framework/miui-services.jar`**，独立 HandlerThread 异步处理卫星状态，钩外层 `handleReportSvStatus` 挡不住它）。DFS 延迟统计常在 GPS 拉起后几秒到十几秒触发，只做 L1/L5 信噪比统计不参与定位。`GnssCrashGuard` **v1.0 只护了 AOSP 栈，必须升到 v1.1**（同时钩 `GnssDfsManagerImpl.handleSvStatus`）才能同时防住两路崩溃。
 - **Legacy 模块打包要点**：
   - `xposedscope` 写 `android:value="system"`（分号分隔字符串），不是 `android:resource` 数组；
   - `assets/xposed_init` 写入口类全名，带标准 Launcher Activity；

@@ -42,19 +42,19 @@ Android Xposed 模块。在目标 App 的进程内改写定位与传感器输出
 **这是 ROM / HAL 自身的问题，不是定位模块引起的**——实测在定位模块未挂 `system_server`（`system` 作用域已移除）的情况下依然复现同栈崩溃。App 内 Hook 管不到 `system_server` 里的这条统计路径，为此提供了独立的守护模块 [GnssCrashGuard](gnssguard/README.md)：
 
 - 包名 `com.air.gnssguard`，只作用于**系统框架（`system`）**，不修改任何定位数据。
-- 钩住 `GnssMetrics.logCn0`、`GnssMetrics.logCn0L5`、`GnssLocationProvider.handleReportSvStatus` 三个 `void` 方法：正常调用原方法原样返回，发生越界等异常时吞掉异常并返回 `null`，不让它崩掉 `system_server`。
+- v1.1 钩住 5 个 `void` 方法：`GnssMetrics` 的 `logCn0` / `logCn0L5` / `logSvStatus`、`GnssLocationProvider.handleReportSvStatus`，以及 HyperOS 小米扩展（`miui-services.jar`）里的 **`GnssDfsManagerImpl.handleSvStatus`**（v1.0 漏了 DFS 在独立 HandlerThread 异步处理的这一路径；该方法只做信噪比/卫星数统计供 DFS 切频策略用，拦截异常不影响定位）。
 - 安装后在 LSPosed 启用 `GnssCrashGuard`、只勾「系统框架」并重启；日志确认（在 `modules_*.log` 中，非 logcat）：
 
 ```bash
 adb shell "su -c 'grep -h GnssCrashGuard $(ls -t /data/adb/lspd/log/modules_*.log | head -1)'"
-# 期望输出：[GnssCrashGuard] hooks installed count=3 pkg=android
+# 期望输出：[GnssCrashGuard] v1.1 hooks installed count=5 pkg=android
 ```
 
 **「系统框架」作用域怎么选：**
 - 使用仓库默认的 locationmask v0.5.0：代码层跳过 `system_server`，无需勾选「系统框架」；但若手机本身有上述 ROM 原生 GNSS 越界软重启，仍建议单装 `GnssCrashGuard` 保护系统。
 - 使用带 `SystemHooks` 的定位模块构建（会在 `system_server` 注入 `Location.writeToParcel` / `getLastLocation`）：可以勾选 `system` 获得系统层定位注入，但**务必同时安装并启用 `GnssCrashGuard`**，否则原生 GNSS 越界仍可能软重启。
 
-下载地址：[GnssCrashGuard v1.0 发布页](https://github.com/AIR-pixel/Locationmask/releases/tag/gnssguard-v1.0)（直接下载 `GnssCrashGuard-v1.0.apk`）。详细原理、构建与回滚见 [gnssguard/README.md](gnssguard/README.md)。
+下载地址：[GnssCrashGuard v1.1 发布页](https://github.com/AIR-pixel/Locationmask/releases/tag/gnssguard-v1.1)（直接下载 `GnssCrashGuard-v1.1.apk`；v1.0 用户请务必升级到 v1.1）。详细原理、构建与回滚见 [gnssguard/README.md](gnssguard/README.md)。
 
 ## 使用
 

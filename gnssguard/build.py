@@ -149,7 +149,7 @@ def main() -> None:
     ap.add_argument("--alias", default="gnssguard")
     ap.add_argument("--storepass", default="gnssguard")
     ap.add_argument("--keypass", default="gnssguard")
-    ap.add_argument("--out", default=str(HERE / "build" / "outputs" / "GnssCrashGuard-v1.0.apk"))
+    ap.add_argument("--out", default=str(HERE / "build" / "outputs" / "GnssCrashGuard-v1.1.apk"))
     args = ap.parse_args()
 
     javac = find_jdk_tool("javac")
@@ -203,7 +203,8 @@ def main() -> None:
 
     unsigned = work / "unsigned.apk"
     run([aapt, "package", "-f", "-M", str(tmp_manifest), "-S", str(HERE / "src/main/res"),
-         "-A", str(HERE / "src/main/assets"), "-I", str(android_jar), "-F", str(unsigned)])
+         "-A", str(HERE / "src/main/assets"), "-I", str(android_jar),
+         "--min-sdk-version", "30", "--target-sdk-version", "35", "-F", str(unsigned)])
 
     # 把 d8 产出的 classes.dex 加入根目录（aapt add 保留压缩与对齐兼容）
     run([aapt, "add", str(unsigned), "classes.dex"], cwd=dex_dir)
@@ -233,6 +234,7 @@ def main() -> None:
     verify = run([apksigner, "verify", "--min-sdk-version", "30", "--print-certs", "-v", str(out)])
     assert "Verified using v2 scheme (APK Signature Scheme v2): true" in verify, f"v2 签名校验失败:\n{verify}"
     badging = run([aapt, "dump", "badging", str(out)])
+    assert "sdkVersion:'30'" in badging and "targetSdkVersion:'35'" in badging, f"minSdk/targetSdk 错误:\n{badging}"
     with zipfile.ZipFile(out) as zf:
         entries = zf.namelist()
         assert "classes.dex" in entries and "assets/xposed_init" in entries
